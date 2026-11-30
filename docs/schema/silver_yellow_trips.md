@@ -92,11 +92,8 @@ As flags são avaliadas nesta ordem, e a primeira que valer é a gravada:
 
 ## Como aplicar
 
-Requer `roles/bigquery.jobUser` no projeto e, antes, remover a expiração padrão do dataset (ver CLAUDE.md, "Expiração de tabelas").
+É preciso ter `roles/bigquery.jobUser` no projeto. O comando que aplica todos os DDLs (bronze e silver) está em [`bronze.md`](bronze.md#como-aplicar-os-ddls-bronze-e-silver). Depois, conferir a tabela:
 
 ```bash
-export GCP_PROJECT_ID=lab-da-academy BQ_DATASET_SILVER=diego_silver
-python -m ingestion.sql transformations/ddl/silver/yellow_trips.sql \
-  | bq query --use_legacy_sql=false --location=us-central1
-bq show --format=prettyjson lab-da-academy:diego_silver.yellow_trips | grep -iE 'expiration'   # não deve listar nada
+bq show --format=prettyjson lab-da-academy:diego_silver.yellow_trips | grep -iE 'expiration|timePartitioning|clustering' -A2
 ```

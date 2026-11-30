@@ -1,6 +1,5 @@
 """Testes do gerador bronze -> silver (sem acesso ao BigQuery)."""
 
-import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -11,7 +10,7 @@ from ingestion.schema_catalog import Coluna, EntradaCatalogo, carregar_csv
 from ingestion.sql import renderizar
 
 RAIZ = Path(__file__).resolve().parents[1]
-DDL_SILVER = RAIZ / "transformations/ddl/silver/yellow_trips.sql"
+DDL_SILVER = "transformations/ddl/silver/yellow_trips.sql"
 CATALOGO = RAIZ / "docs/schema/catalogo_schemas.csv"
 VALORES = {"project": "p", "bronze": "b", "silver": "s", "gold": "g"}
 
@@ -28,12 +27,6 @@ def _entrada(mes: date, colunas: list[tuple[str, str]], versao: str = "v9") -> E
     )
 
 
-def _colunas_ddl() -> list[tuple[str, str]]:
-    texto = DDL_SILVER.read_text(encoding="utf-8")
-    corpo = texto[texto.index("CREATE TABLE") : texto.index("PARTITION BY")]
-    return re.findall(r"^\s+([a-z_]+)\s+(DATE|DATETIME|TIMESTAMP|INT64|FLOAT64|STRING)\b", corpo, re.M)
-
-
 @pytest.fixture(scope="module")
 def catalogo() -> dict[str, EntradaCatalogo]:
     return {e.mes_referencia.isoformat()[:7]: e for e in carregar_csv(CATALOGO)}
@@ -42,12 +35,12 @@ def catalogo() -> dict[str, EntradaCatalogo]:
 # ---------------------------------------------------------------- coerência com DDL e catálogo
 
 
-def test_colunas_do_insert_batem_com_o_ddl():
-    assert [nome for nome, _ in _colunas_ddl()] == list(ss.COLUNAS_SILVER)
+def test_colunas_do_insert_batem_com_o_ddl(colunas_ddl):
+    assert [nome for nome, _ in colunas_ddl(DDL_SILVER)] == list(ss.COLUNAS_SILVER)
 
 
-def test_tipos_do_mapeamento_batem_com_o_ddl():
-    tipos_ddl = dict(_colunas_ddl())
+def test_tipos_do_mapeamento_batem_com_o_ddl(colunas_ddl):
+    tipos_ddl = dict(colunas_ddl(DDL_SILVER))
     assert {c.nome: c.tipo for c in ss.COLUNAS_ORIGEM} == {c.nome: tipos_ddl[c.nome] for c in ss.COLUNAS_ORIGEM}
 
 
