@@ -1,4 +1,0 @@
--- Camada staging.
--- Tabela: `{project}.{dataset}.stg_yellow_trips`
--- Uma linha por corrida já tipada e filtrada.
--- Materialize a partir de raw_yellow_trips.
