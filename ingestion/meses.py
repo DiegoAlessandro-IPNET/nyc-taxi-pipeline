@@ -69,6 +69,11 @@ def nome_arquivo(mes: date) -> str:
     return f"yellow_tripdata_{formatar_mes(mes)}.parquet"
 
 
+def tabela_bronze(mes: date) -> str:
+    """Nome da tabela mensal no bronze, ex.: 'yellow_trips_202401'."""
+    return f"yellow_trips_{mes.year:04d}{mes.month:02d}"
+
+
 def url_origem(mes: date) -> str:
     """URL pública do Parquet do mês na CDN da TLC."""
     return f"{TLC_BASE_URL}/{nome_arquivo(mes)}"

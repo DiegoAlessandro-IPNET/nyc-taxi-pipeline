@@ -36,9 +36,20 @@ Os tipos de origem são os tipos Arrow lidos do Parquet.
 | `carregado_em` | TIMESTAMP, obrigatória | – | – | Momento da gravação na silver (UTC). |
 
 O SQL de cada mês é gerado em Python a partir do catálogo (`ingestion/silver_sql.py`):
-- o gerador casa os nomes de origem sem diferenciar maiúsculas;
-- coluna ausente no mês vira `NULL`;
-- coluna de origem que não está no mapeamento é ignorada (fica registrada no catálogo).
+- o gerador casa os nomes de origem sem diferenciar maiúsculas (dois nomes que só diferem na grafia no mesmo mês dão erro);
+- coluna ausente no mês, ou sem dados (tipo Arrow `null`), vira `NULL`;
+- coluna de origem que não está no mapeamento é ignorada (fica registrada no catálogo e aparece no cabeçalho do SQL gerado);
+- o SQL apaga a partição do mês e insere de novo numa transação, com `ROLLBACK` em caso de erro, então rodar de novo não duplica;
+- as zonas vêm de `taxi_zone_lookup` do bronze, com os nomes do CSV da TLC (`LocationID`, `Borough`, `Zone`, `service_zone`). O gerador deduplica por `LocationID`, para que a silver tenha sempre o mesmo número de linhas que o bronze.
+
+Um teste garante que o mapeamento do gerador bate com o DDL (nomes, tipos e ordem) e que todas as colunas do catálogo real são mapeadas.
+
+Para ver o SQL de um mês (com os placeholders trocados pelas variáveis de ambiente):
+
+```bash
+GCP_PROJECT_ID=lab-da-academy BQ_DATASET_BRONZE=diego_bronze BQ_DATASET_SILVER=diego_silver \
+  python -m ingestion.silver_sql --mes 2024-01
+```
 
 ## Decisões
 
@@ -56,15 +67,19 @@ O SQL de cada mês é gerado em Python a partir do catálogo (`ingestion/silver_
 
 A silver não descarta linhas. `flag_qualidade` guarda `OK` ou o primeiro problema encontrado, e o gold usa só `OK`.
 
-| Valor | Condição |
-|---|---|
-| `DISTANCIA_ZERO` | `trip_distance <= 0` |
-| `VALOR_NEGATIVO` | algum valor em USD `< 0` |
-| `FORA_DO_MES` | `pickup_datetime` fora do mês de referência |
-| `DROPOFF_ANTES_PICKUP` | `dropoff_datetime < pickup_datetime` |
-| `SEM_LOCATION_ID` | `pu_location_id` ou `do_location_id` nulo |
+As flags são avaliadas nesta ordem, e a primeira que valer é a gravada:
 
-A ordem de avaliação fica definida no gerador (`ingestion/silver_sql.py`).
+| Ordem | Valor | Condição |
+|---|---|---|
+| 1 | `SEM_LOCATION_ID` | `pu_location_id` ou `do_location_id` nulo |
+| 2 | `FORA_DO_MES` | `pickup_datetime` nulo ou fora de `[1º dia do mês, 1º dia do mês seguinte)` |
+| 3 | `DROPOFF_ANTES_PICKUP` | `dropoff_datetime` nulo ou anterior ao `pickup_datetime` |
+| 4 | `DISTANCIA_ZERO` | `trip_distance` nulo ou `<= 0` |
+| 5 | `VALOR_NEGATIVO` | alguma das 9 colunas em USD `< 0` |
+| – | `OK` | nenhuma das anteriores |
+
+- **Por que essa ordem:** primeiro vêm os problemas que impedem situar a corrida no espaço e no tempo, depois os de medida.
+- **Nulos:** nas colunas de local, tempo e distância, nulo conta como problema. Nos valores em USD, não conta, porque uma taxa ausente no mês vira `NULL` e isso é normal.
 
 ## Tamanho estimado
 
