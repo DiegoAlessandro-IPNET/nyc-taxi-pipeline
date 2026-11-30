@@ -1,4 +1,17 @@
 [project]
 name = "nyc-taxi-lab"
 version = "0.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12,<3.13"
+# Manter coerente com requirements.txt / requirements-dev.txt
+dependencies = [
+    "pyarrow>=22",
+    "fsspec>=2024.6",
+    "aiohttp>=3.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

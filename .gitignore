@@ -45,6 +45,7 @@ tmp/
 logs/
 *.parquet
 *.csv
+!docs/schema/*.csv
 *.avro
 *.orc
 

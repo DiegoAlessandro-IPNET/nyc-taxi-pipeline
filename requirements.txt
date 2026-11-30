@@ -1,0 +1,4 @@
+# Dependências de execução (manter coerente com pyproject.toml)
+pyarrow>=22
+fsspec>=2024.6
+aiohttp>=3.9
