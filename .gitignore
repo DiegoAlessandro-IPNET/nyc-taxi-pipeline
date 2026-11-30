@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.python-version.local
+
+# Ambiente e segredos
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
+credentials.json
+client_secret*.json
+application_default_credentials.json
+adc.json
+serviceAccount*.json
+service-account*.json
+*-service-account.json
+*-sa.json
+*-key.json
+secrets/
+
+# Dados baixados e artefatos locais
+data/*
+!data/.gitkeep
+tmp/
+logs/
+*.parquet
+*.csv
+*.avro
+*.orc
+
+# GCP / Cloud SDK
+.gcloud/
+gcloud-config/
+
+# Sistema e editores
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo

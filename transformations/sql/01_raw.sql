@@ -1,0 +1,5 @@
+-- Camada raw.
+-- Tabela: `{project}.{dataset}.raw_yellow_trips`
+-- Uma linha por corrida, fiel ao parquet do mês em gs://{bucket}/raw/yellow/.
+-- A carga do arquivo pode ser feita no Python (transformations/bigquery.py).
+-- Use este arquivo se a raw precisar de DDL adicional (partição, clustering, schema).

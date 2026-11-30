@@ -1,0 +1,16 @@
+.git
+.venv
+venv
+.env
+.env.*
+data
+tmp
+logs
+tests
+docs
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.parquet
+*.csv

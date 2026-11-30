@@ -1,0 +1,4 @@
+-- Camada mart, consumida pelo Looker Studio.
+-- Tabela: `{project}.{dataset}.mart_daily_trips`
+-- Grão: um dia de pickup.
+-- Materialize a partir de stg_yellow_trips.
