@@ -1,7 +1,10 @@
 """Renderiza os arquivos SQL de transformations/ trocando os placeholders.
 
-Placeholders: ${project}, ${bronze}, ${silver}, ${gold}, preenchidos pelas variáveis
-de ambiente GCP_PROJECT_ID, BQ_DATASET_BRONZE, BQ_DATASET_SILVER e BQ_DATASET_GOLD.
+Placeholders:
+  - ${project}, ${bronze}, ${silver}, ${gold}: variáveis de ambiente GCP_PROJECT_ID,
+    BQ_DATASET_BRONZE, BQ_DATASET_SILVER e BQ_DATASET_GOLD;
+  - ${gold_*} e ${regra_*}: período do gold e limites da regra de corrida válida,
+    de ingestion/parametros_gold.py (sempre incluídos; quem chama pode sobrescrever).
 
 Uso (imprime o SQL pronto, para conferir ou mandar ao bq):
     python -m ingestion.sql transformations/ddl/silver/yellow_trips.sql \
@@ -18,6 +21,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from ingestion.config import PLACEHOLDERS_SQL, VARIAVEIS
+from ingestion.parametros_gold import valores_sql as valores_parametros_gold
 
 # placeholder -> variável de ambiente (derivado do config.py, fonte única)
 VARIAVEIS_AMBIENTE = {chave: VARIAVEIS[campo] for chave, campo in PLACEHOLDERS_SQL.items()}
@@ -33,9 +37,12 @@ def valores_do_ambiente(ambiente: Mapping[str, str] = os.environ) -> dict[str, s
 
 
 def renderizar(sql: str, valores: Mapping[str, str]) -> str:
-    """Substitui os placeholders; falha se algum usado no SQL não tiver valor."""
+    """Substitui os placeholders; falha se algum usado no SQL não tiver valor.
+
+    Os parâmetros do gold (${gold_*}, ${regra_*}) entram sempre; `valores` tem prioridade.
+    """
     try:
-        return string.Template(sql).substitute(valores)
+        return string.Template(sql).substitute({**valores_parametros_gold(), **valores})
     except KeyError as erro:
         chave = erro.args[0]
         variavel = VARIAVEIS_AMBIENTE.get(chave, "?")
