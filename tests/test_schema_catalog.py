@@ -9,7 +9,13 @@ import pyarrow.parquet as pq
 import pytest
 
 from ingestion import schema_catalog as sc
+from ingestion.meses import MesIndisponivel, OrigemBloqueada
 from ingestion.schema_catalog import Coluna
+
+
+@pytest.fixture(autouse=True)
+def sem_pausa(monkeypatch):
+    monkeypatch.setattr(sc, "PAUSA_ENTRE_MESES_S", 0)
 
 
 def _gravar_parquet(caminho, colunas: dict[str, pa.DataType], linhas: int = 3) -> str:
@@ -169,3 +175,47 @@ def test_main_mes_antes_de_2011_so_avisa(origem_local, tmp_path, caplog):
     assert sc.main(["--start", "2010-12", "--end", "2010-12", "--out", str(saida)]) == 0
     assert list(_versoes(saida / sc.ARQUIVO_CSV)) == ["2010-12"]
     assert "fora do escopo" in caplog.text
+
+
+def test_ler_schema_http_403_confere_controle(monkeypatch):
+    def rodape(url):
+        raise MesIndisponivel(url)
+
+    def bloqueada(url):
+        raise OrigemBloqueada(url)
+
+    monkeypatch.setattr(sc, "_ler_rodape", rodape)
+    monkeypatch.setattr(sc, "confirmar_indisponivel", bloqueada)
+    with pytest.raises(OrigemBloqueada):
+        sc.ler_schema("https://cdn.exemplo/yellow_tripdata_2023-04.parquet")
+    with pytest.raises(MesIndisponivel):  # caminho local: não há CDN para conferir
+        sc.ler_schema("/tmp/nao_existe.parquet")
+
+
+def test_main_origem_bloqueada_interrompe(origem_local, tmp_path, monkeypatch):
+    tentados = []
+    original = sc.catalogar_mes
+
+    def catalogar(mes, versoes):
+        tentados.append(sc.formatar_mes(mes))
+        if mes == date(2023, 2, 1):
+            raise OrigemBloqueada("cdn")
+        return original(mes, versoes)
+
+    monkeypatch.setattr(sc, "catalogar_mes", catalogar)
+    saida = tmp_path / "saida"
+    assert sc.main(["--start", "2023-01", "--end", "2023-04", "--out", str(saida)]) == 1
+    assert tentados == ["2023-01", "2023-02"]  # não insiste nos meses seguintes
+    assert list(_versoes(saida / sc.ARQUIVO_CSV)) == ["2023-01"]
+    relatorio = (saida / sc.ARQUIVO_RELATORIO).read_text(encoding="utf-8")
+    assert "Falha em 2023-02: `OrigemBloqueada" in relatorio
+    assert "não lidos: 2023-03..2023-04" in relatorio
+    assert "Indisponíveis" not in relatorio  # o bloqueio não vira "indisponível"
+
+
+def test_main_pausa_entre_meses(origem_local, tmp_path, monkeypatch):
+    pausas = []
+    monkeypatch.setattr(sc.time, "sleep", pausas.append)
+    saida = tmp_path / "saida"
+    assert sc.main(["--start", "2023-01", "--end", "2023-03", "--out", str(saida), "--pausa", "2.5"]) == 0
+    assert pausas == [2.5, 2.5]  # entre os meses, não antes do primeiro

@@ -9,7 +9,7 @@ import requests
 
 from ingestion import download as dl
 from ingestion import retry
-from ingestion.meses import MesIndisponivel
+from ingestion.meses import MesIndisponivel, OrigemBloqueada
 
 CONTEUDO = b"PAR1" + b"x" * 3000
 
@@ -34,6 +34,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(CONTEUDO[:1000])
             self.close_connection = True
+
+    def do_HEAD(self):  # noqa: N802 (usado pelo arquivo de controle)
+        caminho = self.path.lstrip("/")
+        self.server.contagem[f"HEAD {caminho}"] += 1
+        self.send_response(200 if caminho == "ok" else 403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _responder(self, status: int, corpo: bytes = b"") -> None:
         self.send_response(status)
@@ -60,6 +67,12 @@ def sem_espera(monkeypatch):
     monkeypatch.setattr(retry, "ESPERA_INICIAL_S", 0)
 
 
+@pytest.fixture(autouse=True)
+def controle_fora_da_internet(monkeypatch):
+    # o arquivo de controle nunca é a CDN real nos testes; porta 9 recusa a conexão
+    monkeypatch.setattr(dl, "URL_CONTROLE", "http://127.0.0.1:9/controle")
+
+
 def _sobras(pasta):
     return sorted(p.name for p in pasta.iterdir())
 
@@ -71,8 +84,9 @@ def test_baixa_arquivo(servidor, tmp_path):
     assert _sobras(tmp_path) == ["a.parquet"]
 
 
-def test_403_vira_mes_indisponivel(servidor, tmp_path):
+def test_403_vira_mes_indisponivel(servidor, tmp_path, monkeypatch):
     srv, base = servidor
+    monkeypatch.setattr(dl, "URL_CONTROLE", f"{base}/ok")
     with pytest.raises(MesIndisponivel):
         dl.baixar(f"{base}/nao_publicado", tmp_path / "a.parquet")
     assert srv.contagem["nao_publicado"] == 1
@@ -106,3 +120,19 @@ def test_download_incompleto_nao_deixa_arquivo(servidor, tmp_path):
         dl.baixar(f"{base}/incompleto", tmp_path / "a.parquet")
     assert srv.contagem["incompleto"] == retry.TENTATIVAS
     assert _sobras(tmp_path) == []
+
+
+def test_403_com_controle_recusado_vira_origem_bloqueada(servidor, tmp_path, monkeypatch):
+    srv, base = servidor
+    monkeypatch.setattr(dl, "URL_CONTROLE", f"{base}/nao_publicado")  # a CDN recusa tudo
+    with pytest.raises(OrigemBloqueada, match="bloqueio"):
+        dl.baixar(f"{base}/nao_publicado", tmp_path / "a.parquet")
+    assert srv.contagem["HEAD nao_publicado"] == 1
+    assert _sobras(tmp_path) == []
+
+
+def test_origem_acessivel(servidor):
+    _, base = servidor
+    assert dl.origem_acessivel(f"{base}/ok") is True
+    assert dl.origem_acessivel(f"{base}/nao_publicado") is False
+    assert dl.origem_acessivel("http://127.0.0.1:9/controle") is False  # conexão recusada

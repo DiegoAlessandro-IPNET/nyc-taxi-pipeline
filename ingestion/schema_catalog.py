@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import sys
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -36,12 +37,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ingestion.cli import arg_mes, configurar_logging
+from ingestion.download import confirmar_indisponivel
 from ingestion.log import agora, descrever_erro
 from ingestion.meses import (
     PRIMEIRO_MES_SUPORTADO,
     STATUS_INDISPONIVEL,
     USER_AGENT,
     MesIndisponivel,
+    OrigemBloqueada,
     formatar_faixas,
     formatar_mes,
     iterar_meses,
@@ -55,6 +58,9 @@ logger = logging.getLogger(__name__)
 TIMEOUT_HTTP_S = 60
 # Sem bloco pequeno, o fsspec leria blocos de 5 MB; o rodapé tem poucos KB.
 BLOCO_LEITURA_BYTES = 64 * 1024
+# A CDN da TLC bloqueia o IP (403 em tudo, por alguns minutos) depois de uma rajada de
+# requisições: ~160 meses lidos em 2,5 min já bastaram. Com a pausa, 190 meses levam ~13 min.
+PAUSA_ENTRE_MESES_S = 3.0
 
 PASTA_CATALOGO = Path("docs/schema")
 ARQUIVO_CSV = "catalogo_schemas.csv"
@@ -148,10 +154,16 @@ def _ler_rodape(url: str) -> tuple[pa.Schema, int]:
 def ler_schema(url: str) -> tuple[pa.Schema, int]:
     """Schema Arrow e nº de linhas de um Parquet, lendo só o rodapé.
 
-    Aceita URL HTTP(S) ou caminho local. Levanta MesIndisponivel em 403/404 e
-    repete (retry.repetir) em erros de rede/5xx.
+    Aceita URL HTTP(S) ou caminho local. Levanta MesIndisponivel em 403/404 (ou
+    OrigemBloqueada, se o arquivo de controle da CDN também falhar) e repete
+    (retry.repetir) em erros de rede/5xx.
     """
-    return repetir(lambda: _ler_rodape(url), lambda erro: isinstance(erro, _ERROS_DE_LEITURA), url)
+    try:
+        return repetir(lambda: _ler_rodape(url), lambda erro: isinstance(erro, _ERROS_DE_LEITURA), url)
+    except MesIndisponivel:
+        if url.startswith(("http://", "https://")):
+            confirmar_indisponivel(url)
+        raise
 
 
 # ---------------------------------------------------------------- catálogo
@@ -329,6 +341,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--start", type=arg_mes, required=True, help="primeiro mês (AAAA-MM)")
     parser.add_argument("--end", type=arg_mes, required=True, help="último mês, inclusivo (AAAA-MM)")
     parser.add_argument("--out", type=Path, default=PASTA_CATALOGO, help="pasta de saída")
+    parser.add_argument(
+        "--pausa", type=float, default=PAUSA_ENTRE_MESES_S,
+        help=f"segundos entre meses (padrão {PAUSA_ENTRE_MESES_S:g}); a CDN da TLC bloqueia rajadas",
+    )
     args = parser.parse_args(argv)
     if args.start > args.end:
         parser.error("--start deve ser anterior ou igual a --end")
@@ -350,14 +366,25 @@ def main(argv: list[str] | None = None) -> int:
     indisponiveis: list[date] = []
     falhas: list[tuple[date, str]] = []
 
-    for mes in iterar_meses(args.start, args.end):
+    meses = list(iterar_meses(args.start, args.end))
+    for posicao, mes in enumerate(meses):
         rotulo = formatar_mes(mes)
+        if posicao and args.pausa > 0:
+            time.sleep(args.pausa)
         try:
             entrada = catalogar_mes(mes, versoes)
         except MesIndisponivel:
             logger.warning("%s: indisponível na TLC (403/404)", rotulo)
             indisponiveis.append(mes)
             continue
+        except OrigemBloqueada as erro:  # insistir só prolongaria o bloqueio
+            restantes = meses[posicao + 1 :]
+            mensagem = descrever_erro(erro)
+            if restantes:
+                mensagem += f" (catálogo interrompido; não lidos: {formatar_faixas(restantes)})"
+            logger.error("%s: %s", rotulo, mensagem)
+            falhas.append((mes, mensagem))
+            break
         except Exception as erro:  # um mês com problema não interrompe os demais
             logger.exception("%s: falha ao catalogar", rotulo)
             falhas.append((mes, descrever_erro(erro)))

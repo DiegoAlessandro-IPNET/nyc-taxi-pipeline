@@ -14,6 +14,10 @@ URL_ZONAS = "https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv"
 USER_AGENT = "nyc-taxi-pipeline/0.1"
 # A CDN da TLC responde 403 (e não 404) para mês ainda não publicado.
 STATUS_INDISPONIVEL = frozenset({403, 404})
+# Arquivo que sempre existe na CDN. A CDN também responde 403 quando bloqueia o IP por
+# excesso de requisições, e aí recusa tudo; se este arquivo também falhar, o 403 do
+# mês é bloqueio, e não mês não publicado.
+URL_CONTROLE = URL_ZONAS
 
 _FORMATO_MES = re.compile(r"^(\d{4})-(\d{2})$")
 
@@ -24,6 +28,10 @@ PRIMEIRO_MES_SUPORTADO = date(2011, 1, 1)
 
 class MesIndisponivel(Exception):
     """O arquivo do mês não existe na origem (ainda não publicado)."""
+
+
+class OrigemBloqueada(Exception):
+    """A CDN da TLC recusou o mês e também o arquivo de controle: bloqueio, não mês ausente."""
 
 
 class MesForaDoEscopo(ValueError):

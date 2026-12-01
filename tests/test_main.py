@@ -9,7 +9,7 @@ import pytest
 
 from ingestion import main as m
 from ingestion.log import Status
-from ingestion.meses import MesIndisponivel
+from ingestion.meses import MesIndisponivel, OrigemBloqueada
 
 AMBIENTE = {
     "GCP_PROJECT_ID": "p",
@@ -37,6 +37,8 @@ def falsos(monkeypatch):
         acao = estado["comportamento"].get(destino.name, "ok")
         if acao == "indisponivel":
             raise MesIndisponivel(url)
+        if acao == "bloqueado":
+            raise OrigemBloqueada(url)
         if acao == "erro":
             raise RuntimeError("rede caiu")
         if acao == "corrompido":
@@ -95,6 +97,20 @@ def test_processar_mes_parquet_corrompido(ambiente, falsos, tmp_path):
     assert resultado.mensagem_erro and resultado.fim is not None
     assert falsos["enviados"] == []
     assert list(tmp_path.iterdir()) == []  # arquivo local apagado
+
+
+def test_processar_mes_origem_bloqueada_e_falha(ambiente, falsos, tmp_path):
+    # 403 com o arquivo de controle também recusado: bloqueio da CDN, não mês ausente
+    falsos["comportamento"] = {"yellow_tripdata_2024-01.parquet": "bloqueado"}
+    ctx = m.Contexto(m.Config.do_ambiente(), "exec-1", tmp_path, object())
+    resultado = m.processar_mes(date(2024, 1, 1), ctx)
+    assert resultado.status is Status.FALHA
+    assert resultado.mensagem_erro.startswith("OrigemBloqueada")
+
+
+def test_origem_bloqueada_sai_com_erro(ambiente, falsos):
+    falsos["comportamento"] = {"yellow_tripdata_2024-02.parquet": "bloqueado"}
+    assert m.main(["--start", "2024-01", "--end", "2024-02", "--skip-bigquery"]) == 1
 
 
 def test_processar_mes_sucesso(ambiente, falsos, tmp_path):
