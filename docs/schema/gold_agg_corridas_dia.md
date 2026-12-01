@@ -86,7 +86,7 @@ python -m ingestion.sql transformations/gold/agg_corridas_dia.sql \
 bq show --format=prettyjson lab-da-academy:diego_gold.agg_corridas_dia | grep -iE 'expiration|clustering' -A2
 ```
 
-No pipeline, a montagem vai rodar uma vez no fim da execução, depois da silver, quando o passo de transformação existir no `ingestion/main.py`.
+No pipeline, o `ingestion/main.py` reconstrói o gold uma vez no fim da execução, se algum mês deu certo. Para pular, use `--skip-gold`; o backfill usa essa opção para rodar o `--dry_run` acima com a silver completa antes de montar o gold.
 
 ## Consultas
 
