@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from ingestion.sql import renderizar
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -39,3 +41,46 @@ def test_gold_renderiza_os_limites_da_regra():
     assert "NOT COALESCE(trip_distance > 0, FALSE) AS falha_distancia" in sql
     assert "INTERVAL 24 HOUR" in sql
     assert "do_location_id BETWEEN 1 AND 263" in sql
+
+
+# ---------------------------------------------------------------- consultas (transformations/queries/)
+
+QUERIES = RAIZ / "transformations/queries"
+CONSULTAS = sorted(p.name for p in QUERIES.glob("q*.sql"))
+_TABELA = re.compile(r"`\$\{project\}\.\$\{(\w+)\}\.(\w+)`")
+
+
+def test_consultas_obrigatorias_existem_com_referencia_na_silver():
+    assert CONSULTAS == ["q2_um_dia.sql", "q3_por_pagamento.sql", "q4_corridas_invalidas.sql", "q6_destinos.sql"]
+    assert sorted(p.name for p in (QUERIES / "silver").glob("*.sql")) == CONSULTAS
+
+
+@pytest.mark.parametrize("consulta", CONSULTAS)
+def test_consulta_le_so_o_gold(consulta):
+    assert set(_TABELA.findall((QUERIES / consulta).read_text(encoding="utf-8"))) == {("gold", "agg_corridas_dia")}
+
+
+@pytest.mark.parametrize("consulta", CONSULTAS)
+def test_referencia_le_so_a_silver_no_periodo_do_gold(consulta):
+    sql = (QUERIES / "silver" / consulta).read_text(encoding="utf-8")
+    assert set(_TABELA.findall(sql)) == {("silver", "yellow_trips")}
+    assert FILTRO_PERIODO in sql
+
+
+@pytest.mark.parametrize("consulta", CONSULTAS)
+def test_consulta_e_referencia_devolvem_as_mesmas_colunas(consulta, colunas_select):
+    gold = (QUERIES / consulta).read_text(encoding="utf-8")
+    silver = (QUERIES / "silver" / consulta).read_text(encoding="utf-8")
+    assert colunas_select(gold) == colunas_select(silver)
+
+
+def test_q4_usa_na_silver_as_mesmas_condicoes_do_gold():
+    referencia = (QUERIES / "silver/q4_corridas_invalidas.sql").read_text(encoding="utf-8")
+    assert _CONDICAO.findall(referencia) == _CONDICAO.findall(_ler(GOLD))
+
+
+def test_q4_devolve_as_colunas_pedidas(colunas_select):
+    assert colunas_select((QUERIES / "q4_corridas_invalidas.sql").read_text(encoding="utf-8")) == [
+        "corridas_invalidas", "falha_distancia", "falha_valor", "falha_ordem",
+        "falha_duracao", "falha_origem", "falha_destino",
+    ]
