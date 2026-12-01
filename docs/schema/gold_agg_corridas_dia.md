@@ -116,6 +116,25 @@ python -m ingestion.sql transformations/queries/q3_por_pagamento.sql | bq query 
 - as seis condições da Q4 na silver têm exatamente o mesmo texto das do gold;
 - os parâmetros recusam tipo errado, faixa invertida e chave faltando.
 
+**Comparação no BigQuery** (`tests/test_gold_bigquery.py`). Roda cada consulta no gold e a sua referência na silver, e compara linha a linha:
+- inteiros e textos têm de ser iguais;
+- decimais podem diferir em até 1e-9 relativo, porque somas FLOAT64 em ordens diferentes mudam os últimos dígitos.
+
+Também confere que:
+- `SUM(corridas)` no gold é igual a `COUNT(*)` na silver no período, ou seja, nenhuma corrida se perdeu no `GROUP BY` (grupos com `dia` ou `payment_type` nulos);
+- `corridas_invalidas` fica entre a maior `falha_*` e a soma delas.
+
+Como rodar:
+- **Fora da suíte padrão:** só roda com `RODAR_TESTES_BIGQUERY=1`.
+- **Pré-requisitos:** ADC, `roles/bigquery.jobUser`, as variáveis de ambiente da ingestão, a silver carregada e o gold montado.
+- **Custo:** o teste só lê dados, uns 7 GB da silver (cerca de US$ 0,04). Cada consulta tem limite de 5 GB cobrados (`maximum_bytes_billed`); acima disso, o BigQuery recusa a consulta sem cobrar.
+
+```bash
+export GCP_PROJECT_ID=lab-da-academy GCS_BUCKET=diego-nyc-taxi BQ_LOCATION=us-central1 \
+  BQ_DATASET_BRONZE=diego_bronze BQ_DATASET_SILVER=diego_silver BQ_DATASET_GOLD=diego_gold
+RODAR_TESTES_BIGQUERY=1 pytest -m bigquery -v
+```
+
 ## Tamanho estimado
 
 - **Silver lida pelo gold:** 2022-01..2022-12, 39.656.098 corridas.
