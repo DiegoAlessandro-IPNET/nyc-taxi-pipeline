@@ -43,6 +43,8 @@ def falsos(monkeypatch):
             raise RuntimeError("rede caiu")
         if acao == "corrompido":
             destino.write_bytes(b"isto nao e parquet")
+        elif acao == "coluna_nova":
+            pq.write_table(pa.table({"VendorID": [1, 2, 3], "request_source": ["a", "b", "c"]}), destino)
         elif destino.suffix == ".csv":
             destino.write_text("LocationID,Borough\n1,EWR\n")
         else:
@@ -128,7 +130,6 @@ def test_sem_meses_usa_m_menos_2():
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--start", "2024-01", "--end", "2024-01"],  # sem --skip-bigquery (ainda não implementado)
         ["--start", "2024-01", "--skip-bigquery"],  # só um dos dois
         ["--start", "2024-02", "--end", "2024-01", "--skip-bigquery"],  # invertido
     ],
@@ -163,3 +164,136 @@ def test_sem_variaveis_de_ambiente(monkeypatch, falsos):
         monkeypatch.delenv(var, raising=False)
     assert m.main(["--start", "2024-01", "--end", "2024-01", "--skip-bigquery"]) == 1
     assert falsos["baixados"] == []
+
+
+# ---------------------------------------------------------------- com BigQuery (funções de carga falsas)
+
+
+@pytest.fixture
+def bq_falso(monkeypatch):
+    """Troca as funções de ingestion.bigquery_load por gravadores; `falhar` faz uma etapa levantar erro."""
+    estado = {"chamadas": [], "logs": [], "falhar": set(), "versoes": {"h": "v1"}, "linhas_bronze": None}
+
+    def etapa(nome, retorno=None):
+        def funcao(cliente, config, *args):
+            estado["chamadas"].append((nome, *[a.isoformat()[:7] for a in args if isinstance(a, date)]))
+            if nome in estado["falhar"]:
+                raise RuntimeError(f"{nome} falhou")
+            return retorno(*args) if callable(retorno) else retorno
+        return funcao
+
+    monkeypatch.setattr(m.bigquery, "Client", lambda project, location: object())
+    monkeypatch.setattr(m.bq, "versoes_conhecidas", etapa("versoes", lambda: estado["versoes"]))
+    monkeypatch.setattr(m.bq, "carregar_zonas", etapa("zonas", 1))
+    monkeypatch.setattr(m.bq, "gravar_catalogo", etapa("catalogo"))
+    monkeypatch.setattr(m.bq, "carregar_bronze", etapa("bronze", lambda mes: estado["linhas_bronze"] or 3))
+    monkeypatch.setattr(m.bq, "transformar_silver", etapa("silver"))
+    monkeypatch.setattr(m.bq, "contar_silver", etapa("contagem", lambda mes: (3, 1)))
+    monkeypatch.setattr(m.bq, "reconstruir_gold", etapa("gold"))
+
+    def gravar_log(cliente, config, resultado):
+        if "log" in estado["falhar"]:
+            raise RuntimeError("log falhou")
+        estado["logs"].append(resultado)
+
+    monkeypatch.setattr(m.bq, "gravar_log", gravar_log)
+    return estado
+
+
+def _nomes(chamadas):
+    return [c[0] for c in chamadas]
+
+
+def test_fluxo_completo_no_bigquery(ambiente, falsos, bq_falso):
+    assert m.main(["--start", "2024-01", "--end", "2024-02"]) == 0
+    assert _nomes(bq_falso["chamadas"]) == [
+        "versoes", "zonas",
+        "catalogo", "bronze", "silver", "contagem",
+        "catalogo", "bronze", "silver", "contagem",
+        "gold",
+    ]
+    assert [(r.status, r.linhas_arquivo, r.linhas_bronze, r.linhas_silver, r.linhas_descartadas) for r in bq_falso["logs"]] == [
+        (Status.SUCESSO, 3, 3, 3, 1),
+        (Status.SUCESSO, 3, 3, 3, 1),
+    ]
+
+
+def test_catalogo_vazio_interrompe_antes_de_baixar(ambiente, falsos, bq_falso):
+    bq_falso["versoes"] = {}
+    assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 1
+    assert falsos["baixados"] == [] and _nomes(bq_falso["chamadas"]) == ["versoes"]
+
+
+def test_coluna_desconhecida_vai_para_avisos(ambiente, falsos, bq_falso):
+    falsos["comportamento"] = {"yellow_tripdata_2026-06.parquet": "coluna_nova"}
+    assert m.main(["--start", "2026-06", "--end", "2026-06"]) == 0
+    [log] = bq_falso["logs"]
+    assert log.status is Status.SUCESSO
+    assert log.avisos.startswith("COLUNA_DESCONHECIDA: request_source")
+
+
+def test_falha_no_bronze_grava_log_e_nao_reconstroi_gold(ambiente, falsos, bq_falso):
+    bq_falso["falhar"] = {"bronze"}
+    assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 1
+    [log] = bq_falso["logs"]
+    assert log.status is Status.FALHA and log.mensagem_erro == "RuntimeError: bronze falhou"
+    assert "silver" not in _nomes(bq_falso["chamadas"]) and "gold" not in _nomes(bq_falso["chamadas"])
+
+
+def test_contagem_divergente_falha_o_mes(ambiente, falsos, bq_falso):
+    bq_falso["linhas_bronze"] = 2  # o arquivo tem 3
+    assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 1
+    [log] = bq_falso["logs"]
+    assert log.mensagem_erro == "ContagemDivergente: linhas_bronze=2 diferente de linhas_arquivo=3"
+
+
+def test_mes_indisponivel_grava_log_sem_carga(ambiente, falsos, bq_falso):
+    falsos["comportamento"] = {"yellow_tripdata_2024-02.parquet": "indisponivel"}
+    assert m.main(["--start", "2024-01", "--end", "2024-02"]) == 0
+    assert [r.status for r in bq_falso["logs"]] == [Status.SUCESSO, Status.INDISPONIVEL]
+    assert _nomes(bq_falso["chamadas"]).count("bronze") == 1
+
+
+def test_so_indisponivel_nao_reconstroi_gold(ambiente, falsos, bq_falso):
+    falsos["comportamento"] = {"yellow_tripdata_2024-01.parquet": "indisponivel"}
+    assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 0
+    assert "gold" not in _nomes(bq_falso["chamadas"])
+
+
+def test_skip_transform_so_bronze_e_catalogo(ambiente, falsos, bq_falso):
+    assert m.main(["--start", "2024-01", "--end", "2024-01", "--skip-transform"]) == 0
+    assert _nomes(bq_falso["chamadas"]) == ["versoes", "zonas", "catalogo", "bronze"]
+    [log] = bq_falso["logs"]
+    assert (log.linhas_bronze, log.linhas_silver) == (3, None)
+
+
+def test_skip_gold(ambiente, falsos, bq_falso):
+    assert m.main(["--start", "2024-01", "--end", "2024-01", "--skip-gold"]) == 0
+    assert "gold" not in _nomes(bq_falso["chamadas"]) and "silver" in _nomes(bq_falso["chamadas"])
+
+
+def test_falha_no_gold_sai_com_erro(ambiente, falsos, bq_falso):
+    bq_falso["falhar"] = {"gold"}
+    assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 1
+    assert [r.status for r in bq_falso["logs"]] == [Status.SUCESSO]
+
+
+def test_falha_ao_gravar_log_sai_com_erro(ambiente, falsos, bq_falso):
+    bq_falso["falhar"] = {"log"}
+    assert m.main(["--start", "2024-01", "--end", "2024-02"]) == 1
+    assert _nomes(bq_falso["chamadas"]).count("bronze") == 2  # segue para os outros meses
+
+
+def test_skip_bigquery_nao_cria_cliente(ambiente, falsos, monkeypatch):
+    def proibido(**kwargs):
+        raise AssertionError("não devia criar cliente do BigQuery")
+
+    monkeypatch.setattr(m.bigquery, "Client", proibido)
+    assert m.main(["--start", "2024-01", "--end", "2024-01", "--skip-bigquery"]) == 0
+
+
+def test_dry_run_lista_etapas_do_bigquery(ambiente, falsos, caplog):
+    caplog.set_level("INFO", logger="ingestion")
+    assert m.main(["--start", "2022-01", "--end", "2022-01", "--dry-run"]) == 0
+    texto = caplog.text
+    assert "p.br.yellow_trips_202201" in texto and "p.si.yellow_trips" in texto and "p.go.agg_corridas_dia" in texto
