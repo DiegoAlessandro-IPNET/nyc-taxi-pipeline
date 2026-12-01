@@ -123,6 +123,25 @@ def test_argumentos_invalidos(argv):
     assert saida.value.code == 2
 
 
+@pytest.mark.parametrize(
+    "intervalo",
+    [("2009-01", "2009-01"), ("2010-12", "2010-12"), ("2010-12", "2011-02")],  # o misto também é recusado
+)
+@pytest.mark.parametrize("modo", ["--skip-bigquery", "--dry-run"])
+def test_mes_antes_de_2011_recusado_sem_baixar(ambiente, falsos, capsys, intervalo, modo):
+    inicio, fim = intervalo
+    with pytest.raises(SystemExit) as saida:
+        m.main(["--start", inicio, "--end", fim, modo])
+    assert saida.value.code == 2
+    assert "a partir de 2011-01" in capsys.readouterr().err
+    assert falsos["baixados"] == [] and falsos["enviados"] == []
+
+
+def test_2011_01_aceito(ambiente, falsos):
+    assert m.main(["--start", "2011-01", "--end", "2011-01", "--skip-bigquery"]) == 0
+    assert "raw/ano=2011/mes=01/yellow_tripdata_2011-01.parquet" in falsos["enviados"]
+
+
 def test_sem_variaveis_de_ambiente(monkeypatch, falsos):
     for var in AMBIENTE:
         monkeypatch.delenv(var, raising=False)

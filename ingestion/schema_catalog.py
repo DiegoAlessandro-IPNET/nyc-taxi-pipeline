@@ -10,6 +10,10 @@ Uso:
     python -m ingestion.schema_catalog --start 2023-01 --end 2024-12 --out docs/schema/
 
 A ingestão reaproveita `catalogar_mes` para gravar o catálogo no BigQuery.
+
+Ferramenta de diagnóstico: aceita meses anteriores a 2011-01 (fora do escopo do
+pipeline), só com um aviso no log. Para estudar 2009-2010, use outra pasta em --out,
+para não misturar com docs/schema/.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import pyarrow.parquet as pq
 from ingestion.cli import arg_mes, configurar_logging
 from ingestion.log import agora, descrever_erro
 from ingestion.meses import (
+    PRIMEIRO_MES_SUPORTADO,
     STATUS_INDISPONIVEL,
     USER_AGENT,
     MesIndisponivel,
@@ -333,6 +338,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configurar_logging()
+    if args.start < PRIMEIRO_MES_SUPORTADO:
+        logger.warning(
+            "meses antes de %s estão fora do escopo do pipeline: catalogados só para diagnóstico",
+            formatar_mes(PRIMEIRO_MES_SUPORTADO),
+        )
 
     caminho_csv = args.out / ARQUIVO_CSV
     catalogo = {e.mes_referencia: e for e in carregar_csv(caminho_csv)}

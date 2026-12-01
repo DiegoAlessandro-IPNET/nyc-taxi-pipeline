@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ingestion import silver_sql as ss
+from ingestion.meses import MesForaDoEscopo
 from ingestion.schema_catalog import Coluna, EntradaCatalogo, carregar_csv
 from ingestion.sql import renderizar
 
@@ -134,6 +135,16 @@ def test_main_imprime_sql_renderizado(monkeypatch, capsys):
         monkeypatch.setenv(var, valor)
     assert ss.main(["--mes", "2024-01", "--catalogo", str(CATALOGO)]) == 0
     assert "FROM `p.b.yellow_trips_202401`" in capsys.readouterr().out
+
+
+def test_mes_antes_de_2011_recusado():
+    with pytest.raises(MesForaDoEscopo, match="2011-01"):
+        ss.gerar_sql_silver(_entrada(date(2010, 12, 1), [("VendorID", "int64")]))
+
+
+def test_main_mes_antes_de_2011(caplog):
+    assert ss.main(["--mes", "2010-12", "--catalogo", str(CATALOGO)]) == 1
+    assert "fora do escopo" in caplog.text
 
 
 def test_main_mes_fora_do_catalogo():

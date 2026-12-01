@@ -4,6 +4,7 @@ Uso:
     python -m ingestion.main --start 2024-01 --end 2024-01 --skip-bigquery [--dry-run]
 
 Sem --start/--end, processa o mês M-2 (a TLC publica com ~2 meses de atraso).
+Aceita meses de 2011-01 em diante; 2009 e 2010 são recusados (outro layout).
 Configuração pelas variáveis de ambiente de ingestion/config.py.
 Sai com código 1 se algum mês falhar (mês indisponível não é falha).
 """
@@ -29,6 +30,7 @@ from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, enviar, uri_gcs
 from ingestion.log import ResultadoMes, Status, agora
 from ingestion.meses import (
     URL_ZONAS,
+    MesForaDoEscopo,
     MesIndisponivel,
     formatar_mes,
     iterar_meses,
@@ -36,6 +38,7 @@ from ingestion.meses import (
     somar_meses,
     tabela_bronze,
     url_origem,
+    validar_escopo,
 )
 
 logger = logging.getLogger("ingestion")
@@ -115,6 +118,10 @@ def _parse_args(argv: list[str] | None, hoje: date) -> tuple[argparse.Namespace,
         args.start = args.end = somar_meses(hoje, -ATRASO_PUBLICACAO_MESES)
     if args.start > args.end:
         parser.error("--start deve ser anterior ou igual a --end")
+    try:
+        validar_escopo(args.start)  # o intervalo inteiro é recusado, sem cortar em silêncio
+    except MesForaDoEscopo as erro:
+        parser.error(str(erro))
     if not args.skip_bigquery and not args.dry_run:
         parser.error("a carga no BigQuery ainda não foi implementada: use --skip-bigquery")
     return args, list(iterar_meses(args.start, args.end))

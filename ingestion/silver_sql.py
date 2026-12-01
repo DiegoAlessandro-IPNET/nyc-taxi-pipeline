@@ -22,7 +22,7 @@ from datetime import date
 from pathlib import Path
 
 from ingestion.cli import arg_mes, configurar_logging
-from ingestion.meses import formatar_mes, somar_meses, tabela_bronze
+from ingestion.meses import MesForaDoEscopo, formatar_mes, somar_meses, tabela_bronze, validar_escopo
 from ingestion.schema_catalog import ARQUIVO_CSV, PASTA_CATALOGO, Coluna, EntradaCatalogo, carregar_csv
 from ingestion.sql import renderizar, valores_do_ambiente
 
@@ -136,8 +136,12 @@ def _flag_qualidade(mes: date) -> str:
 
 
 def gerar_sql_silver(entrada: EntradaCatalogo) -> SqlSilver:
-    """SQL idempotente (DELETE da partição + INSERT, numa transação) para o mês da entrada."""
+    """SQL idempotente (DELETE da partição + INSERT, numa transação) para o mês da entrada.
+
+    Levanta MesForaDoEscopo para meses anteriores a 2011-01.
+    """
     mes = entrada.mes_referencia
+    validar_escopo(mes)
     indice = _indice_origem(entrada)
 
     selecao, ausentes = [], []
@@ -226,6 +230,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configurar_logging()
+    try:
+        validar_escopo(args.mes)
+    except MesForaDoEscopo as erro:
+        logger.error("%s", erro)
+        return 1
     entradas = {e.mes_referencia: e for e in carregar_csv(args.catalogo)}
     entrada = entradas.get(args.mes)
     if entrada is None:

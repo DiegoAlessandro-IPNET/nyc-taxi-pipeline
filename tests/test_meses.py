@@ -2,7 +2,14 @@ from datetime import date
 
 import pytest
 
-from ingestion.meses import formatar_faixas, iterar_meses, parse_mes, url_origem
+from ingestion.meses import (
+    MesForaDoEscopo,
+    formatar_faixas,
+    iterar_meses,
+    parse_mes,
+    url_origem,
+    validar_escopo,
+)
 
 
 def test_parse_mes_valido():
@@ -35,3 +42,18 @@ def test_url_origem():
     assert url_origem(date(2024, 1, 1)) == (
         "https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2024-01.parquet"
     )
+
+
+@pytest.mark.parametrize("mes", [date(2009, 1, 1), date(2010, 12, 1)])
+def test_validar_escopo_recusa_2009_e_2010(mes):
+    with pytest.raises(MesForaDoEscopo, match="a partir de 2011-01.*2009 e 2010"):
+        validar_escopo(mes)
+
+
+def test_validar_escopo_aceita_2011_em_diante():
+    validar_escopo(date(2011, 1, 1))
+    validar_escopo(date(2026, 6, 1))
+
+
+def test_mes_fora_do_escopo_e_value_error():
+    assert issubclass(MesForaDoEscopo, ValueError)

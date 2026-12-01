@@ -160,3 +160,12 @@ def test_main_arquivo_corrompido_e_falha(origem_local, tmp_path):
     assert sc.main(["--start", "2023-03", "--end", "2023-04", "--out", str(saida)]) == 1
     relatorio = (saida / sc.ARQUIVO_RELATORIO).read_text(encoding="utf-8")
     assert "Falha em 2023-04" in relatorio
+
+
+def test_main_mes_antes_de_2011_so_avisa(origem_local, tmp_path, caplog):
+    # ferramenta de diagnóstico: cataloga, mas avisa que o mês está fora do escopo do pipeline
+    _gravar_parquet(origem_local / "yellow_tripdata_2010-12.parquet", SCHEMA_C)
+    saida = tmp_path / "saida"
+    assert sc.main(["--start", "2010-12", "--end", "2010-12", "--out", str(saida)]) == 0
+    assert list(_versoes(saida / sc.ARQUIVO_CSV)) == ["2010-12"]
+    assert "fora do escopo" in caplog.text

@@ -17,9 +17,27 @@ STATUS_INDISPONIVEL = frozenset({403, 404})
 
 _FORMATO_MES = re.compile(r"^(\d{4})-(\d{2})$")
 
+# Escopo do pipeline: de 2011-01 em diante. Os arquivos de 2009 e 2010 têm outro
+# layout (ver docs/schema/escopo.md) e ficam como evolução futura.
+PRIMEIRO_MES_SUPORTADO = date(2011, 1, 1)
+
 
 class MesIndisponivel(Exception):
     """O arquivo do mês não existe na origem (ainda não publicado)."""
+
+
+class MesForaDoEscopo(ValueError):
+    """Mês anterior a PRIMEIRO_MES_SUPORTADO (2009 e 2010 têm outro layout)."""
+
+
+def validar_escopo(mes: date) -> None:
+    """Levanta MesForaDoEscopo se o mês for anterior a 2011-01."""
+    if mes < PRIMEIRO_MES_SUPORTADO:
+        raise MesForaDoEscopo(
+            f"{formatar_mes(mes)} está fora do escopo: o pipeline aceita meses a partir de "
+            f"{formatar_mes(PRIMEIRO_MES_SUPORTADO)}. Os arquivos de 2009 e 2010 usam outro layout "
+            "(lat/lon em vez de PULocationID/DOLocationID, datas em texto); ver docs/schema/escopo.md."
+        )
 
 
 def parse_mes(texto: str) -> date:
