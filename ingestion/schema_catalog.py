@@ -4,7 +4,8 @@ Lê só o rodapé (metadados) de cada arquivo via HTTP, com requisições Range,
 sem baixar os dados. Gera:
   - <out>/catalogo_schemas.csv: 1 linha por mês (mesmos campos da tabela
     diego_bronze.catalogo_schemas), com upsert por mês;
-  - <out>/diferencas.md: resumo das versões de schema.
+  - <out>/diferencas.md: versões de schema, diferenças entre versões consecutivas e
+    grafias/tipos de cada coluna por período.
 
 Uso:
     python -m ingestion.schema_catalog --start 2023-01 --end 2024-12 --out docs/schema/
@@ -294,6 +295,76 @@ def gravar_csv(caminho: Path, entradas: Iterable[EntradaCatalogo]) -> None:
 # ---------------------------------------------------------------- relatório
 
 
+def _tipo_legivel(tipo: str) -> str:
+    return "null (vazia)" if tipo == "null" else tipo
+
+
+def diferencas_entre(antes: Iterable[Coluna], depois: Iterable[Coluna]) -> list[str]:
+    """Mudanças de um schema para outro, casando as colunas pelo nome normalizado."""
+    velhas = {normalizar_nome(c.nome): c for c in antes}
+    novas = {normalizar_nome(c.nome): c for c in depois}
+    mudancas: list[str] = []
+    for chave in [*velhas, *(k for k in novas if k not in velhas)]:
+        velha, nova = velhas.get(chave), novas.get(chave)
+        if nova is None:
+            mudancas.append(f"sai `{velha.nome}` ({_tipo_legivel(velha.tipo)})")
+        elif velha is None:
+            mudancas.append(f"entra `{nova.nome}` ({_tipo_legivel(nova.tipo)})")
+        else:
+            if velha.nome != nova.nome:
+                mudancas.append(f"grafia `{velha.nome}` → `{nova.nome}`")
+            if velha.tipo != nova.tipo:
+                mudancas.append(f"`{nova.nome}`: {_tipo_legivel(velha.tipo)} → {_tipo_legivel(nova.tipo)}")
+    return mudancas
+
+
+def _secao_diferencas(por_versao: dict[str, list[EntradaCatalogo]]) -> list[str]:
+    linhas = [
+        "## Diferenças entre versões",
+        "",
+        "Cada versão comparada com a anterior na numeração, casando as colunas pelo nome",
+        "normalizado (minúsculas, sem `_`), como a silver faz. `null (vazia)` é uma coluna",
+        "sem nenhum valor no mês (tipo Arrow `null`).",
+        "",
+    ]
+    versoes = sorted(por_versao, key=_numero_versao)
+    for anterior, atual in zip(versoes, versoes[1:]):
+        mudancas = diferencas_entre(por_versao[anterior][0].colunas, por_versao[atual][0].colunas)
+        linhas.append(f"- **{anterior} → {atual}:** " + ("; ".join(mudancas) or "nenhuma"))
+    return linhas
+
+
+def _por_periodo(valores: dict[str, list[date]]) -> str:
+    return "<br>".join(f"{valor}: {formatar_faixas(meses)}" for valor, meses in valores.items())
+
+
+def _secao_colunas(entradas: list[EntradaCatalogo]) -> list[str]:
+    grafias: dict[str, dict[str, list[date]]] = {}
+    tipos: dict[str, dict[str, list[date]]] = {}
+    for entrada in entradas:
+        for coluna in entrada.colunas:
+            chave = normalizar_nome(coluna.nome)
+            grafias.setdefault(chave, {}).setdefault(coluna.nome, []).append(entrada.mes_referencia)
+            tipos.setdefault(chave, {}).setdefault(_tipo_legivel(coluna.tipo), []).append(entrada.mes_referencia)
+    todos = [e.mes_referencia for e in entradas]
+    linhas = [
+        "## Colunas por período",
+        "",
+        "Uma linha por coluna (nome normalizado), com as grafias e os tipos de cada período.",
+        "",
+        "| Coluna | Grafias | Tipos | Ausente em |",
+        "|---|---|---|---|",
+    ]
+    for chave in grafias:
+        presentes = {m for meses in grafias[chave].values() for m in meses}
+        ausente = [m for m in todos if m not in presentes]
+        linhas.append(
+            f"| `{chave}` | {_por_periodo(grafias[chave])} | {_por_periodo(tipos[chave])} "
+            f"| {formatar_faixas(ausente) if ausente else '–'} |"
+        )
+    return linhas
+
+
 def gerar_relatorio(
     entradas: Iterable[EntradaCatalogo],
     indisponiveis: list[date],
@@ -333,6 +404,7 @@ def gerar_relatorio(
             f"| {formatar_faixas(e.mes_referencia for e in grupo)} | {total_linhas} |"
         )
 
+    linhas += ["", *_secao_diferencas(por_versao), "", *_secao_colunas(ordenadas)]
     linhas += ["", "## Meses indisponíveis e falhas (última execução)", ""]
     if not indisponiveis and not falhas:
         linhas.append("Nenhum.")

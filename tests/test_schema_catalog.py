@@ -219,3 +219,27 @@ def test_main_pausa_entre_meses(origem_local, tmp_path, monkeypatch):
     saida = tmp_path / "saida"
     assert sc.main(["--start", "2023-01", "--end", "2023-03", "--out", str(saida), "--pausa", "2.5"]) == 0
     assert pausas == [2.5, 2.5]  # entre os meses, não antes do primeiro
+
+
+# ---------------------------------------------------------------- relatório
+
+
+def test_diferencas_entre_schemas():
+    antes = [Coluna("VendorID", "int64"), Coluna("airport_fee", "null"), Coluna("pickup_latitude", "double")]
+    depois = [Coluna("VendorID", "int32"), Coluna("Airport_fee", "double"), Coluna("cbd_congestion_fee", "double")]
+    assert sc.diferencas_entre(antes, depois) == [
+        "`VendorID`: int64 → int32",
+        "grafia `airport_fee` → `Airport_fee`",
+        "`Airport_fee`: null (vazia) → double",
+        "sai `pickup_latitude` (double)",
+        "entra `cbd_congestion_fee` (double)",
+    ]
+    assert sc.diferencas_entre(antes, antes) == []
+
+
+def test_relatorio_tem_diferencas_e_colunas_por_periodo(origem_local, tmp_path):
+    saida = tmp_path / "saida"
+    assert sc.main(["--start", "2023-01", "--end", "2023-03", "--out", str(saida)]) == 0
+    relatorio = (saida / sc.ARQUIVO_RELATORIO).read_text(encoding="utf-8")
+    assert "- **v1 → v2:** grafia `airport_fee` → `Airport_fee`" in relatorio
+    assert "| `airportfee` | airport_fee: 2023-01..2023-02<br>Airport_fee: 2023-03 | double: 2023-01..2023-03 | – |" in relatorio
