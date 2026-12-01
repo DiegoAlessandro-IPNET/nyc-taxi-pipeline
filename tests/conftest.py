@@ -15,7 +15,7 @@ def ler_colunas_ddl(caminho_relativo: str) -> list[tuple[str, str]]:
     O tipo é só a primeira palavra (ARRAY<STRUCT<...>> vira 'ARRAY').
     """
     texto = (RAIZ / caminho_relativo).read_text(encoding="utf-8")
-    inicio = texto.index("CREATE TABLE")
+    inicio = re.search(r"^CREATE TABLE", texto, re.M).start()  # ignora menções em comentários
     corpo = texto[texto.index("(", inicio) + 1 : texto.index("\n)", inicio)]
     return _COLUNA_DDL.findall(corpo)
 

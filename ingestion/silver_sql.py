@@ -1,12 +1,16 @@
 """Gera o SQL bronze -> silver de um mês a partir do catálogo de schemas.
 
 O schema-alvo está em transformations/ddl/silver/yellow_trips.sql (um teste garante
-que o mapeamento abaixo bate com ele). Para cada mês:
-  - colunas de origem são casadas pelo nome sem diferenciar maiúsculas
-    (airport_fee / Airport_fee) e convertidas com SAFE_CAST para o tipo-alvo;
-  - coluna ausente no mês (ou sem dados, tipo Arrow `null`) vira NULL;
-  - coluna de origem fora do mapeamento é ignorada (fica registrada no catálogo);
-  - DELETE da partição do mês + INSERT numa transação (rerun não duplica).
+que o mapeamento abaixo bate com ele). A silver aceita o schema de qualquer mês de
+2011-01 em diante. Para cada coluna de origem do mês:
+  - o nome é normalizado (minúsculas, sem `_`) e procurado no dicionário SINONIMOS;
+  - tipo conversível: SAFE_CAST para o tipo-alvo (valor inválido vira NULL);
+  - coluna ausente ou vazia no mês (tipo Arrow `null`): NULL;
+  - tipo que o BigQuery não converte (ex.: INT64 -> DATETIME): NULL + aviso;
+  - coluna fora do dicionário (desconhecida): fica só no bronze + aviso;
+  - duas colunas de origem na mesma coluna-alvo: erro (o mês falha, os outros seguem).
+Os avisos vão para log_execucoes.avisos. O SQL apaga a partição do mês e insere de
+novo numa transação (rerun não duplica).
 
 Uso (imprime o SQL do mês com os placeholders trocados pelas variáveis de ambiente):
     python -m ingestion.silver_sql --mes 2024-01 | bq query --use_legacy_sql=false --dry_run
@@ -16,14 +20,23 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 from ingestion.cli import arg_mes, configurar_logging
 from ingestion.meses import MesForaDoEscopo, formatar_mes, somar_meses, tabela_bronze, validar_escopo
-from ingestion.schema_catalog import ARQUIVO_CSV, PASTA_CATALOGO, Coluna, EntradaCatalogo, carregar_csv
+from ingestion.schema_catalog import (
+    ARQUIVO_CSV,
+    PASTA_CATALOGO,
+    Coluna,
+    EntradaCatalogo,
+    carregar_csv,
+    normalizar_nome,
+)
 from ingestion.sql import renderizar, valores_do_ambiente
 
 logger = logging.getLogger(__name__)
@@ -37,8 +50,9 @@ TIPO_ARROW_SEM_DADOS = "null"
 class ColunaAlvo:
     nome: str  # nome na silver
     tipo: str  # tipo BigQuery na silver
-    origem: str  # nome no Parquet da TLC (comparado sem diferenciar maiúsculas)
+    origem: str  # nome no Parquet da TLC
     valor_usd: bool = False  # entra na regra VALOR_NEGATIVO
+    sinonimos: tuple[str, ...] = ()  # outros nomes de origem (só com evidência no catálogo)
 
 
 # Colunas vindas do Parquet, na ordem do DDL.
@@ -62,6 +76,7 @@ COLUNAS_ORIGEM: tuple[ColunaAlvo, ...] = (
     ColunaAlvo("total_amount", "FLOAT64", "total_amount", valor_usd=True),
     ColunaAlvo("congestion_surcharge", "FLOAT64", "congestion_surcharge", valor_usd=True),
     ColunaAlvo("airport_fee", "FLOAT64", "airport_fee", valor_usd=True),
+    ColunaAlvo("cbd_congestion_fee", "FLOAT64", "cbd_congestion_fee", valor_usd=True),
 )
 
 COLUNAS_VALOR = tuple(c.nome for c in COLUNAS_ORIGEM if c.valor_usd)
@@ -82,33 +97,99 @@ COLUNAS_SILVER: tuple[str, ...] = (
 )
 
 
+
+
+def montar_sinonimos(colunas: Iterable[ColunaAlvo]) -> dict[str, str]:
+    """Nome de origem normalizado -> coluna da silver.
+
+    Cada coluna é encontrada pelo nome na silver, pelo nome na TLC e pelos sinônimos
+    explícitos. Levanta ValueError se um mesmo nome levar a duas colunas.
+    """
+    dicionario: dict[str, str] = {}
+    for alvo in colunas:
+        for nome in (alvo.nome, alvo.origem, *alvo.sinonimos):
+            chave = normalizar_nome(nome)
+            if dicionario.setdefault(chave, alvo.nome) != alvo.nome:
+                raise ValueError(f"o nome {nome!r} levaria a {dicionario[chave]!r} e a {alvo.nome!r}")
+    return dicionario
+
+
+# De 2011-01 a 2026-09, nenhuma coluna precisa de sinônimo explícito: as grafias só
+# variam em maiúsculas (airport_fee/Airport_fee), e a normalização resolve. Os
+# sinônimos de 2009-2010 estão documentados em docs/schema/escopo.md.
+SINONIMOS: dict[str, str] = montar_sinonimos(COLUNAS_ORIGEM)
+
+# Tipo da coluna no bronze (load job do Parquet) para cada tipo Arrow do catálogo.
+_TIPOS_ARROW: dict[str, str] = {
+    **dict.fromkeys(("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32"), "INT64"),
+    **dict.fromkeys(("halffloat", "float", "double"), "FLOAT64"),
+    **dict.fromkeys(("string", "large_string", "string_view"), "STRING"),
+    **dict.fromkeys(("binary", "large_binary"), "BYTES"),
+    **dict.fromkeys(("date32[day]", "date64[ms]"), "DATE"),
+    "bool": "BOOL",
+}
+_DICIONARIO_ARROW = re.compile(r"^dictionary<values=([^,]+),")
+
+# Tipos de origem que o BigQuery converte para cada tipo-alvo (regras de CAST do
+# GoogleSQL). Um par fora daqui é erro de compilação da query, que o SAFE_CAST não evita.
+CONVERSOES: dict[str, frozenset[str]] = {
+    "INT64": frozenset({"INT64", "FLOAT64", "NUMERIC", "STRING", "BOOL"}),
+    "FLOAT64": frozenset({"INT64", "FLOAT64", "NUMERIC", "STRING"}),
+    "STRING": frozenset({"INT64", "FLOAT64", "NUMERIC", "STRING", "BOOL", "BYTES", "DATE", "DATETIME", "TIMESTAMP"}),
+    "DATETIME": frozenset({"DATETIME", "TIMESTAMP", "DATE", "STRING"}),
+}
+
+# Nome que pode ir entre crases no SELECT sem escape.
+_NOME_SEGURO = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def tipo_bigquery(tipo_arrow: str) -> str | None:
+    """Tipo da coluna no bronze para um tipo Arrow do catálogo; None se desconhecido."""
+    if tipo_arrow in _TIPOS_ARROW:
+        return _TIPOS_ARROW[tipo_arrow]
+    if tipo_arrow.startswith("timestamp["):
+        return "TIMESTAMP"  # o load pode criar TIMESTAMP ou DATETIME; as conversões são as mesmas
+    if tipo_arrow.startswith(("decimal128(", "decimal256(")):
+        return "NUMERIC"  # NUMERIC ou BIGNUMERIC; as conversões são as mesmas
+    dicionario = _DICIONARIO_ARROW.match(tipo_arrow)
+    if dicionario:
+        return tipo_bigquery(dicionario.group(1))
+    return None
+
+
 @dataclass(frozen=True)
 class SqlSilver:
     sql: str  # com placeholders ${project}/${bronze}/${silver}
-    ausentes: tuple[str, ...]  # colunas-alvo sem origem no mês (viram NULL)
-    ignoradas: tuple[str, ...]  # colunas de origem fora do mapeamento
+    ausentes: tuple[str, ...]  # colunas-alvo sem origem com dados no mês (viram NULL)
+    incompativeis: tuple[str, ...]  # colunas-alvo cujo tipo de origem não converte (viram NULL)
+    desconhecidas: tuple[str, ...]  # colunas de origem fora do dicionário (ficam só no bronze)
+    avisos: tuple[str, ...]  # textos para log_execucoes.avisos
 
 
-def _indice_origem(entrada: EntradaCatalogo) -> dict[str, Coluna]:
-    """nome em minúsculas -> coluna de origem. Falha se dois nomes só diferirem na grafia."""
-    indice: dict[str, Coluna] = {}
+def _legivel(texto: str) -> str:
+    """Texto de origem seguro para comentário SQL e log (sem quebra de linha nem crase)."""
+    return re.sub(r"[\x00-\x1f\x7f`]", "?", texto)
+
+
+def _casar_origens(entrada: EntradaCatalogo) -> tuple[dict[str, Coluna], tuple[Coluna, ...]]:
+    """Coluna da silver -> coluna de origem do mês, mais as colunas de origem desconhecidas."""
+    rotulo = formatar_mes(entrada.mes_referencia)
+    por_alvo: dict[str, Coluna] = {}
+    desconhecidas: list[Coluna] = []
     for coluna in entrada.colunas:
-        chave = coluna.nome.lower()
-        if chave in indice:
+        alvo = SINONIMOS.get(normalizar_nome(coluna.nome))
+        if alvo is None:
+            desconhecidas.append(coluna)
+            continue
+        if alvo in por_alvo:
             raise ValueError(
-                f"{formatar_mes(entrada.mes_referencia)}: colunas {indice[chave].nome!r} e "
-                f"{coluna.nome!r} só diferem na grafia"
+                f"{rotulo}: as colunas {por_alvo[alvo].nome!r} e {coluna.nome!r} correspondem "
+                f"à mesma coluna da silver ({alvo})"
             )
-        indice[chave] = coluna
-    return indice
-
-
-def _expressao(alvo: ColunaAlvo, indice: dict[str, Coluna]) -> str | None:
-    """SAFE_CAST da coluna de origem, ou None se ela não existir (ou não tiver dados) no mês."""
-    origem = indice.get(alvo.origem.lower())
-    if origem is None or origem.tipo == TIPO_ARROW_SEM_DADOS:
-        return None
-    return f"SAFE_CAST(`{origem.nome}` AS {alvo.tipo})"
+        if not _NOME_SEGURO.match(coluna.nome):
+            raise ValueError(f"{rotulo}: nome de coluna inesperado {coluna.nome!r} (seria {alvo})")
+        por_alvo[alvo] = coluna
+    return por_alvo, tuple(desconhecidas)
 
 
 def _literal_date(mes: date) -> str:
@@ -142,25 +223,40 @@ def gerar_sql_silver(entrada: EntradaCatalogo) -> SqlSilver:
     """
     mes = entrada.mes_referencia
     validar_escopo(mes)
-    indice = _indice_origem(entrada)
+    por_alvo, desconhecidas = _casar_origens(entrada)
 
-    selecao, ausentes = [], []
+    selecao: list[str] = []
+    ausentes: list[str] = []
+    incompativeis: list[str] = []
+    avisos: list[str] = []
     for alvo in COLUNAS_ORIGEM:
-        expressao = _expressao(alvo, indice)
-        if expressao is None:
+        origem = por_alvo.get(alvo.nome)
+        expressao = f"CAST(NULL AS {alvo.tipo})"
+        if origem is None or origem.tipo == TIPO_ARROW_SEM_DADOS:
             ausentes.append(alvo.nome)
-            expressao = f"CAST(NULL AS {alvo.tipo})"
+        elif tipo_bigquery(origem.tipo) in CONVERSOES[alvo.tipo]:
+            expressao = f"SAFE_CAST(`{origem.nome}` AS {alvo.tipo})"
+        else:
+            incompativeis.append(alvo.nome)
+            avisos.append(
+                f"TIPO_INCOMPATIVEL: {origem.nome} ({_legivel(origem.tipo)}) não converte para "
+                f"{alvo.tipo}; {alvo.nome} fica NULL"
+            )
         selecao.append(f"{expressao} AS {alvo.nome}")
-    mapeadas = {alvo.origem.lower() for alvo in COLUNAS_ORIGEM}
-    ignoradas = tuple(c.nome for chave, c in indice.items() if chave not in mapeadas)
+    nomes_desconhecidos = tuple(_legivel(c.nome) for c in desconhecidas)
+    avisos += [
+        f"COLUNA_DESCONHECIDA: {nome} ({_legivel(c.tipo)}) fica só no bronze ({tabela_bronze(mes)})"
+        for nome, c in zip(nomes_desconhecidos, desconhecidas)
+    ]
 
     colunas_zona = [f"zona_{lado}.{nome} AS {lado}_{nome}" for lado, nome in ZONAS_SILVER]
     agregados_zona = ", ".join(f"ANY_VALUE({origem}) AS {silver}" for silver, origem in COLUNAS_ZONA)
     virgula = ",\n        "
 
     sql = f"""-- Gerado por ingestion/silver_sql.py para {formatar_mes(mes)} (schema {entrada.schema_version}). Não editar à mão.
--- Colunas ausentes (NULL): {", ".join(ausentes) or "nenhuma"}
--- Colunas ignoradas: {", ".join(ignoradas) or "nenhuma"}
+-- Colunas ausentes ou vazias no mês (NULL): {", ".join(ausentes) or "nenhuma"}
+-- Tipos incompatíveis (NULL, com aviso): {", ".join(incompativeis) or "nenhum"}
+-- Colunas desconhecidas (só no bronze, com aviso): {", ".join(nomes_desconhecidos) or "nenhuma"}
 BEGIN
   BEGIN TRANSACTION;
 
@@ -199,7 +295,13 @@ EXCEPTION WHEN ERROR THEN
   RAISE USING MESSAGE = @@error.message;
 END;
 """
-    return SqlSilver(sql=sql, ausentes=tuple(ausentes), ignoradas=ignoradas)
+    return SqlSilver(
+        sql=sql,
+        ausentes=tuple(ausentes),
+        incompativeis=tuple(incompativeis),
+        desconhecidas=tuple(c.nome for c in desconhecidas),
+        avisos=tuple(avisos),
+    )
 
 
 def gerar_sql_contagem(mes: date) -> str:
@@ -242,9 +344,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     gerado = gerar_sql_silver(entrada)
     if gerado.ausentes:
-        logger.warning("colunas ausentes no mês (viram NULL): %s", ", ".join(gerado.ausentes))
-    if gerado.ignoradas:
-        logger.warning("colunas fora do mapeamento (ignoradas): %s", ", ".join(gerado.ignoradas))
+        logger.info("colunas ausentes ou vazias no mês (viram NULL): %s", ", ".join(gerado.ausentes))
+    for aviso in gerado.avisos:
+        logger.warning("%s", aviso)
     try:
         sys.stdout.write(renderizar(gerado.sql, valores_do_ambiente()))
     except ValueError as erro:

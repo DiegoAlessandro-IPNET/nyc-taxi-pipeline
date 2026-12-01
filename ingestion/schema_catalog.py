@@ -24,6 +24,7 @@ import functools
 import hashlib
 import json
 import logging
+import re
 import sys
 import time
 from collections.abc import Iterable
@@ -167,6 +168,18 @@ def ler_schema(url: str) -> tuple[pa.Schema, int]:
 
 
 # ---------------------------------------------------------------- catálogo
+
+
+_NAO_ALFANUMERICO = re.compile(r"[^a-z0-9]")
+
+
+def normalizar_nome(nome: str) -> str:
+    """Chave para comparar nomes de coluna: minúsculas, sem `_` nem outros símbolos.
+
+    Ex.: 'Airport_fee', 'airport_fee' e 'AIRPORT FEE' viram 'airportfee'. O catálogo e o
+    hash guardam o nome exato; a normalização só serve para casar colunas.
+    """
+    return _NAO_ALFANUMERICO.sub("", nome.lower())
 
 
 def colunas_de(schema: pa.Schema) -> tuple[Coluna, ...]:

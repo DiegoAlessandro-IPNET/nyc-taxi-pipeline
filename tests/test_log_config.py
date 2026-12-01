@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 
 from ingestion.config import Config, ConfiguracaoInvalida
-from ingestion.log import TAMANHO_MAXIMO_ERRO, ResultadoMes, Status, agora
+from ingestion.log import TAMANHO_MAXIMO_AVISOS, TAMANHO_MAXIMO_ERRO, ResultadoMes, Status, agora
 from ingestion.meses import somar_meses
 
 
@@ -19,6 +19,22 @@ def test_registrar_falha_trunca_mensagem():
     assert resultado.status is Status.FALHA
     assert resultado.mensagem_erro.startswith("RuntimeError: x")
     assert len(resultado.mensagem_erro) == TAMANHO_MAXIMO_ERRO
+
+
+def test_registrar_avisos_junta_e_acrescenta():
+    resultado = ResultadoMes("e", date(2026, 6, 1), agora(), status=Status.SUCESSO)
+    resultado.registrar_avisos([])
+    assert resultado.avisos is None
+    resultado.registrar_avisos(["COLUNA_DESCONHECIDA: a (double)", ""])
+    resultado.registrar_avisos(["TIPO_INCOMPATIVEL: b"])
+    assert resultado.avisos == "COLUNA_DESCONHECIDA: a (double); TIPO_INCOMPATIVEL: b"
+    assert resultado.status is Status.SUCESSO  # aviso não muda o status
+
+
+def test_registrar_avisos_trunca():
+    resultado = ResultadoMes("e", date(2026, 6, 1), agora())
+    resultado.registrar_avisos(["x" * 5000])
+    assert len(resultado.avisos) == TAMANHO_MAXIMO_AVISOS
 
 
 def test_config_lista_variaveis_faltando():
