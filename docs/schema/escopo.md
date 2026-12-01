@@ -23,7 +23,7 @@ Os arquivos de 2009 e 2010 têm outro layout (catálogo lido em 01/12/2026, guar
 | 2010 (variação) | 2010-02..2010-03 | 24.029.771 | igual ao de 2010, com `rate_code` int64 e uma coluna a mais, `__index_level_0__` (índice do pandas que foi parar no arquivo) |
 
 Diferenças que impedem tratar esses anos só com sinônimos e `SAFE_CAST`:
-- **Sem `PULocationID`/`DOLocationID`:** o local vem em latitude/longitude. Sem a zona, a corrida cai em `SEM_LOCATION_ID` e fica fora do gold.
+- **Sem `PULocationID`/`DOLocationID`:** o local vem em latitude/longitude. Sem a zona, a corrida cai em `SEM_LOCATION_ID` na silver e conta como inválida no gold, com falha de origem e de destino.
 - **Datas em texto** (`string`), e não `timestamp`.
 - **Códigos em texto:** fornecedor (`vendor_name`/`vendor_id`) e forma de pagamento (`Payment_Type`) vêm como texto, e não como os códigos numéricos do dicionário da TLC. `SAFE_CAST` para INT64 daria `NULL`.
 

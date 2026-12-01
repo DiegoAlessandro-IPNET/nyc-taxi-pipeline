@@ -34,7 +34,7 @@ O bronze guarda os dados como vieram da TLC, sem corrigir nada, mais as tabelas 
 | `mes_referencia`, `inicio`, `fim` | Mês processado e duração |
 | `status` | `SUCESSO`, `FALHA` ou `INDISPONIVEL` (mês ainda não publicado: a CDN responde 403). Diante de um 403, a ingestão confere o `taxi_zone_lookup.csv`, que sempre existe: se ele também falhar, a CDN está bloqueando o IP por excesso de requisições, e o mês fica como `FALHA` (`OrigemBloqueada`), não como `INDISPONIVEL` |
 | `linhas_arquivo`, `linhas_bronze`, `linhas_silver` | Contagens em cada etapa; devem ser iguais num mês com sucesso |
-| `linhas_descartadas` | Linhas do mês na silver com `flag_qualidade` diferente de `OK` (ficam fora do gold) |
+| `linhas_descartadas` | Linhas do mês na silver com `flag_qualidade` diferente de `OK`. Nenhuma linha é apagada: o número só mede problemas técnicos. O gold usa todas as corridas e conta as inválidas pela regra de corrida válida ([`gold_agg_corridas_dia.md`](gold_agg_corridas_dia.md)) |
 | `mensagem_erro` | Preenchida quando `status = 'FALHA'` |
 | `avisos` | Drift de schema que não impede a carga, separado por `; `: `COLUNA_DESCONHECIDA` (a coluna fica só no bronze) e `TIPO_INCOMPATIVEL` (a coluna vira `NULL` na silver). O status continua `SUCESSO`. `NULL` se não houver aviso |
 

@@ -48,13 +48,13 @@ CREATE TABLE IF NOT EXISTS `${project}.${silver}.yellow_trips` (
 
   -- controle
   schema_version        STRING    NOT NULL OPTIONS (description = 'Versão do schema do arquivo de origem (bronze.catalogo_schemas).'),
-  flag_qualidade        STRING    NOT NULL OPTIONS (description = 'OK ou o primeiro problema encontrado: DISTANCIA_ZERO, VALOR_NEGATIVO, FORA_DO_MES, DROPOFF_ANTES_PICKUP, SEM_LOCATION_ID. O gold usa só OK.'),
+  flag_qualidade        STRING    NOT NULL OPTIONS (description = 'OK ou o primeiro problema técnico encontrado: SEM_LOCATION_ID, FORA_DO_MES, DROPOFF_ANTES_PICKUP, DISTANCIA_ZERO, VALOR_NEGATIVO. O gold não usa esta flag (aplica a regra de corrida válida).'),
   carregado_em          TIMESTAMP NOT NULL OPTIONS (description = 'Momento em que a linha foi gravada na silver (UTC).')
 )
 PARTITION BY DATE_TRUNC(mes_referencia, MONTH)
 CLUSTER BY pu_location_id
 OPTIONS (
-  description = 'Corridas Yellow Taxi (TLC NYC) padronizadas: todos os meses num schema único, com zonas e flag de qualidade. Não descarta linhas; o gold filtra flag_qualidade = OK.',
+  description = 'Corridas Yellow Taxi (TLC NYC) padronizadas: todos os meses num schema único, com zonas e flag de qualidade. Não descarta linhas.',
   expiration_timestamp = NULL,
   partition_expiration_days = NULL
 );

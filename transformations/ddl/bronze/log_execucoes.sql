@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS `${project}.${bronze}.log_execucoes` (
   linhas_arquivo     INT64     OPTIONS (description = 'Linhas do Parquet (rodapé).'),
   linhas_bronze      INT64     OPTIONS (description = 'Linhas carregadas na tabela mensal do bronze.'),
   linhas_silver      INT64     OPTIONS (description = 'Linhas do mês na silver.'),
-  linhas_descartadas INT64     OPTIONS (description = 'Linhas do mês na silver com flag_qualidade diferente de OK (fora do gold).'),
+  linhas_descartadas INT64     OPTIONS (description = 'Linhas do mês na silver com flag_qualidade diferente de OK (problema técnico; nenhuma linha é apagada).'),
   mensagem_erro      STRING    OPTIONS (description = 'Erro, quando status = FALHA.'),
   avisos             STRING    OPTIONS (description = 'Avisos do mês, separados por "; ": COLUNA_DESCONHECIDA (fica só no bronze) e TIPO_INCOMPATIVEL (vira NULL na silver). NULL se não houver.')
 )

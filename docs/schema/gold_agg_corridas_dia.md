@@ -1,0 +1,123 @@
+# Gold: `diego_gold.agg_corridas_dia`
+
+Tabela agregada que serve de base para as consultas obrigatórias do dashboard (Q2, Q3, Q4 e Q6). O Looker Studio lê só o gold.
+
+O SQL fica em [`transformations/gold/agg_corridas_dia.sql`](../../transformations/gold/agg_corridas_dia.sql), e as consultas em [`transformations/queries/`](../../transformations/queries/).
+
+## Período
+
+O gold lê da silver só os meses do período da entrega: **2022-01 a 2022-12**, pelo `mes_referencia` (mês do arquivo).
+- **Respostas estáveis:** "tabela inteira" nas consultas quer dizer esse período. Assim as respostas não mudam se os meses de demonstração (2011-01, 2026-06) entrarem na silver, nem quando o agendamento carregar meses novos.
+- **Para ampliar:** mudar `gold_mes_inicio`/`gold_mes_fim` em [`ingestion/parametros_gold.py`](../../ingestion/parametros_gold.py) e reconstruir a tabela.
+- **Corridas com data errada:** um arquivo de 2022 traz algumas corridas com embarque fora de 2022. Elas entram no gold, porque estão na tabela. Ficam com um `dia` fora do período e caem na Q3, Q4 e Q6, mas não na Q2, que filtra um dia específico.
+
+## Grão e colunas
+
+Uma linha por **dia do embarque × `payment_type` × `do_location_id`**. O gold **não descarta corridas**: Q2, Q3 e Q6 usam todas as corridas, e a regra de corrida válida só serve para contar as inválidas (Q4).
+
+| Coluna | Tipo | Conteúdo |
+|---|---|---|
+| `dia` | DATE | `DATE(pickup_datetime)`. Cluster. |
+| `payment_type` | INT64 | Código da forma de pagamento. `NULL` forma um grupo próprio. |
+| `do_location_id` | INT64 | Zona TLC de desembarque. |
+| `do_borough`, `do_zone` | STRING | Distrito e nome da zona de desembarque. Dependem só de `do_location_id`, então não mudam o grão. Estão aqui para que as consultas e o Looker não precisem ler o bronze. |
+| `corridas` | INT64 | `COUNT(*)` |
+| `soma_total_amount`, `qtd_total_amount` | FLOAT64, INT64 | `SUM(total_amount)` e `COUNT(total_amount)` |
+| `soma_trip_distance`, `qtd_trip_distance` | FLOAT64, INT64 | `SUM(trip_distance)` e `COUNT(trip_distance)` |
+| `corridas_invalidas` | INT64 | Corridas que falham pelo menos uma condição. Cada corrida conta uma vez. |
+| `falha_distancia`, `falha_valor`, `falha_ordem`, `falha_duracao`, `falha_origem`, `falha_destino` | INT64 | Corridas que falham cada condição. Uma corrida com várias falhas entra em cada contagem. |
+
+**Médias:**
+- A média é `SUM(soma_x) / SUM(qtd_x)`, e não `/ SUM(corridas)`. O `AVG` da silver ignora `NULL`, e as colunas `qtd_*` permitem refazer a mesma conta.
+- Somas e contagens podem ser somadas em qualquer recorte (dia, mês, zona, pagamento), mas médias não.
+
+**Zonas:**
+- Agrupe pelo `do_location_id`, e não pelo nome, porque o lookup da TLC repete nomes: `Corona` aparece em 56 e 57, e `Governor's Island/Ellis Island/Liberty Island` aparece em 103, 104 e 105.
+- 264 (`Unknown`) e 265 (`Outside of NYC`) não são zonas de NYC.
+
+## Regra de corrida válida [SUPOSIÇÃO]
+
+A regra ainda não foi validada com o time. Uma corrida é **válida** se cumpre as seis condições:
+
+| # | Condição | Válida se | Contagem de falha |
+|---|---|---|---|
+| 1 | distância | `trip_distance > 0` | `falha_distancia` |
+| 2 | valor | `total_amount > 0` | `falha_valor` |
+| 3 | ordem | `dropoff_datetime > pickup_datetime` | `falha_ordem` |
+| 4 | duração | `dropoff_datetime <= pickup_datetime + 24 h` | `falha_duracao` |
+| 5 | origem | `pu_location_id` entre 1 e 263 | `falha_origem` |
+| 6 | destino | `do_location_id` entre 1 e 263 | `falha_destino` |
+
+- **Valor `NULL`** numa condição conta como falha. Em 2022, essas colunas não têm nulos.
+- **As condições são independentes.** Uma corrida com dropoff antes do pickup falha a condição 3, mas não a 4.
+- **Os limites ficam num lugar só:** o dicionário `PARAMETROS_GOLD` em [`ingestion/parametros_gold.py`](../../ingestion/parametros_gold.py). O `ingestion/sql.py` os coloca no SQL como `${regra_*}`. O mesmo dicionário serve ao SQL do gold e às consultas de referência na silver, e valida os tipos: um número que não é número não chega ao SQL.
+
+**Por que a regra fica no gold, e não na silver:**
+- **Mudar um limite sai barato:** editar uma linha e reconstruir o gold, que lê uns 4 GB da silver, cerca de US$ 0,02. A silver não muda de schema nem precisa ser reprocessada.
+- **É uma regra de negócio** destas consultas, e o lugar dela é a camada de negócio. A silver continua só padronizando os dados.
+
+**Diferença para `flag_qualidade` da silver:**
+- A `flag_qualidade` continua na silver. Ela registra o **primeiro problema técnico** de cada linha (ver [`silver_yellow_trips.md`](silver_yellow_trips.md#flag-de-qualidade)) e alimenta `linhas_descartadas` no log.
+- O gold **não usa** a `flag_qualidade`. As duas medem coisas diferentes:
+  - `FORA_DO_MES` só existe na flag.
+  - `VALOR_NEGATIVO` olha as 10 colunas em USD, e a regra só olha `total_amount > 0`.
+  - A regra tem limite de duração e de faixa de LocationID, e a flag não tem.
+
+## Como mudar um limite ou o período
+
+1. Editar `PARAMETROS_GOLD` em `ingestion/parametros_gold.py`. O comentário de cada chave diz o que ela controla. A duração é em horas inteiras.
+2. Rodar `pytest`. O teste `test_valores_padrao_da_entrega` falha de propósito, como lembrete de atualizar esta página.
+3. Reconstruir o gold (abaixo) e atualizar esta página.
+
+## Como montar
+
+É preciso ter `roles/bigquery.jobUser` e a silver carregada. A montagem é uma **reconstrução completa e atômica** (`CREATE OR REPLACE TABLE`):
+- **Rodar de novo não duplica.**
+- **Por que não reprocessar só um mês:** o arquivo de um mês traz corridas de outros dias, o que não combina com o grão por dia.
+- **Sem expiração:** a tabela nasce com `expiration_timestamp = NULL`.
+- **Sem partição:** a tabela é pequena, com algumas centenas de milhares de linhas (dezenas de MB). Por isso, também não sofre com a expiração de partições.
+
+```bash
+export GCP_PROJECT_ID=lab-da-academy BQ_DATASET_SILVER=diego_silver BQ_DATASET_GOLD=diego_gold
+python -m ingestion.sql transformations/gold/agg_corridas_dia.sql \
+  | bq query --use_legacy_sql=false --location=us-central1 --dry_run   # confere a sintaxe e estima os bytes
+python -m ingestion.sql transformations/gold/agg_corridas_dia.sql \
+  | bq query --use_legacy_sql=false --location=us-central1
+bq show --format=prettyjson lab-da-academy:diego_gold.agg_corridas_dia | grep -iE 'expiration|clustering' -A2
+```
+
+No pipeline, a montagem vai rodar uma vez no fim da execução, depois da silver, quando o passo de transformação existir no `ingestion/main.py`.
+
+## Consultas
+
+Cada consulta tem um par em `transformations/queries/silver/`, com a mesma pergunta respondida direto na silver. O par serve ao teste e mostra quanto o gold economiza:
+- cada consulta no gold lê poucos MB (o BigQuery cobra no mínimo 10 MB por consulta);
+- cada referência na silver lê de 1 a 2,2 GB.
+
+| Arquivo | Pergunta | No gold |
+|---|---|---|
+| `q2_um_dia.sql` | 15/01/2022: corridas, soma de `total_amount`, média de `trip_distance` (todas as corridas) | `WHERE dia = '2022-01-15'`; média = `SUM(soma_trip_distance) / SUM(qtd_trip_distance)` |
+| `q3_por_pagamento.sql` | Por `payment_type` não nulo: corridas, soma e ticket médio (`AVG(total_amount)`), da maior para a menor quantidade | ticket = `SUM(soma_total_amount) / SUM(qtd_total_amount)`; empate desfeito por `payment_type` |
+| `q4_corridas_invalidas.sql` | Inválidas (corridas distintas) e falhas de cada condição, numa linha | soma de `corridas_invalidas` e das seis `falha_*` |
+| `q6_destinos.sql` | 5 zonas de destino com mais corridas, sem 264 e 265: zona, borough e quantidade | agrupa por `do_location_id`; empate desfeito pelo ID |
+
+```bash
+export GCP_PROJECT_ID=lab-da-academy BQ_DATASET_GOLD=diego_gold
+python -m ingestion.sql transformations/queries/q3_por_pagamento.sql | bq query --use_legacy_sql=false --location=us-central1
+```
+
+## Testes
+
+**Locais** (`tests/test_gold.py` e `tests/test_parametros_gold.py`, sem GCP). Conferem que:
+- a lista de colunas do `CREATE` segue a ordem do `SELECT` (com `CREATE ... AS SELECT` e lista de colunas, o BigQuery casa as colunas pela posição);
+- o gold lê só a silver, e só no período da entrega;
+- cada consulta lê só o gold, e cada referência lê só a silver, com o mesmo filtro de período;
+- cada consulta e sua referência devolvem as mesmas colunas;
+- as seis condições da Q4 na silver têm exatamente o mesmo texto das do gold;
+- os parâmetros recusam tipo errado, faixa invertida e chave faltando.
+
+## Tamanho estimado
+
+- **Silver lida pelo gold:** 2022-01..2022-12, 39.656.098 corridas.
+- **Gold:** algumas centenas de milhares de linhas, uns 365 dias × poucos códigos de pagamento × até 265 zonas, com muitas combinações vazias. São dezenas de MB.
+- **Montagem:** lê uns 4 GB da silver (7 colunas numéricas, `mes_referencia` e as 2 de zona), cerca de US$ 0,02.

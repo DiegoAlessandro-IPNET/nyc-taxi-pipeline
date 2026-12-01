@@ -96,7 +96,9 @@ GCP_PROJECT_ID=lab-da-academy BQ_DATASET_BRONZE=diego_bronze BQ_DATASET_SILVER=d
 
 ## Flag de qualidade
 
-A silver não descarta linhas. `flag_qualidade` guarda `OK` ou o primeiro problema encontrado, e o gold usa só `OK`.
+A silver não descarta linhas. `flag_qualidade` guarda `OK` ou o primeiro problema técnico encontrado, e alimenta `linhas_descartadas` no log de execução.
+
+O gold **não usa** a `flag_qualidade`: as consultas do dashboard usam todas as corridas e aplicam a regra de corrida válida, que é outra ([`gold_agg_corridas_dia.md`](gold_agg_corridas_dia.md#regra-de-corrida-válida-suposição)).
 
 As flags são avaliadas nesta ordem, e a primeira que valer é a gravada:
 
@@ -115,11 +117,12 @@ As flags são avaliadas nesta ordem, e a primeira que valer é a gravada:
 
 ## Tamanho estimado
 
-- O backfill da entrega soma uns 97 milhões de linhas: 2023-01..2024-12 (79,5 milhões), mais 2011-01 (13,5 milhões) e 2026-06 (3,8 milhões) como demonstração.
+- O backfill da entrega, 2022-01..2022-12, soma **39.656.098 linhas**, todas na versão `v7` do catálogo.
 - Cada linha deve ocupar uns 270 bytes lógicos: 20 colunas de origem, mais o texto das 6 colunas de zona, mais as colunas de controle.
-- Isso dá cerca de **26 GB na silver**. O bronze deve ficar em torno de 15 GB.
-- O armazenamento ativo custa uns US$ 0,02/GB por mês.
-- Uma leitura completa da silver custaria uns US$ 0,16. As consultas do gold leem só as colunas que usam.
+- Isso dá cerca de **11 GB na silver**. O bronze deve ficar em torno de 6 GB.
+- O armazenamento ativo custa uns US$ 0,02/GB por mês, ou seja, uns US$ 0,35/mês pelos dois.
+- Uma leitura completa da silver custaria uns US$ 0,07. O gold lê só as colunas que usa.
+- **Demonstrações opcionais:** 2011-01 (13,5 milhões de linhas) e 2026-06 (3,8 milhões) somariam uns 5 GB na silver e 3 GB no bronze. O gold não as lê, porque fica restrito ao período da entrega.
 - **Fora da entrega:** carregar tudo de 2011-01 a 2026-09 (1,52 bilhão de linhas) daria uns 400 GB na silver e 230 GB no bronze, uns US$ 12/mês de armazenamento e US$ 2,50 por leitura completa da silver.
 - **Atenção:** se o projeto estiver no modo sandbox (sem faturamento, limite de 10 GB), o backfill da entrega não cabe.
 
