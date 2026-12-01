@@ -2,3 +2,6 @@
 pyarrow>=22
 fsspec>=2024.6
 aiohttp>=3.9
+google-cloud-storage>=3
+requests>=2.32
+urllib3>=2

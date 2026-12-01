@@ -21,8 +21,9 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from ingestion.meses import formatar_mes, parse_mes, proximo_mes, tabela_bronze
-from ingestion.schema_catalog import ARQUIVO_CSV, EntradaCatalogo, carregar_csv
+from ingestion.cli import arg_mes, configurar_logging
+from ingestion.meses import formatar_mes, somar_meses, tabela_bronze
+from ingestion.schema_catalog import ARQUIVO_CSV, PASTA_CATALOGO, Coluna, EntradaCatalogo, carregar_csv
 from ingestion.sql import renderizar, valores_do_ambiente
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class ColunaAlvo:
     nome: str  # nome na silver
     tipo: str  # tipo BigQuery na silver
     origem: str  # nome no Parquet da TLC (comparado sem diferenciar maiúsculas)
+    valor_usd: bool = False  # entra na regra VALOR_NEGATIVO
 
 
 # Colunas vindas do Parquet, na ordem do DDL.
@@ -51,30 +53,29 @@ COLUNAS_ORIGEM: tuple[ColunaAlvo, ...] = (
     ColunaAlvo("pu_location_id", "INT64", "PULocationID"),
     ColunaAlvo("do_location_id", "INT64", "DOLocationID"),
     ColunaAlvo("payment_type", "INT64", "payment_type"),
-    ColunaAlvo("fare_amount", "FLOAT64", "fare_amount"),
-    ColunaAlvo("extra", "FLOAT64", "extra"),
-    ColunaAlvo("mta_tax", "FLOAT64", "mta_tax"),
-    ColunaAlvo("tip_amount", "FLOAT64", "tip_amount"),
-    ColunaAlvo("tolls_amount", "FLOAT64", "tolls_amount"),
-    ColunaAlvo("improvement_surcharge", "FLOAT64", "improvement_surcharge"),
-    ColunaAlvo("total_amount", "FLOAT64", "total_amount"),
-    ColunaAlvo("congestion_surcharge", "FLOAT64", "congestion_surcharge"),
-    ColunaAlvo("airport_fee", "FLOAT64", "airport_fee"),
+    ColunaAlvo("fare_amount", "FLOAT64", "fare_amount", valor_usd=True),
+    ColunaAlvo("extra", "FLOAT64", "extra", valor_usd=True),
+    ColunaAlvo("mta_tax", "FLOAT64", "mta_tax", valor_usd=True),
+    ColunaAlvo("tip_amount", "FLOAT64", "tip_amount", valor_usd=True),
+    ColunaAlvo("tolls_amount", "FLOAT64", "tolls_amount", valor_usd=True),
+    ColunaAlvo("improvement_surcharge", "FLOAT64", "improvement_surcharge", valor_usd=True),
+    ColunaAlvo("total_amount", "FLOAT64", "total_amount", valor_usd=True),
+    ColunaAlvo("congestion_surcharge", "FLOAT64", "congestion_surcharge", valor_usd=True),
+    ColunaAlvo("airport_fee", "FLOAT64", "airport_fee", valor_usd=True),
 )
 
-COLUNAS_VALOR = (
-    "fare_amount", "extra", "mta_tax", "tip_amount", "tolls_amount",
-    "improvement_surcharge", "total_amount", "congestion_surcharge", "airport_fee",
-)
+COLUNAS_VALOR = tuple(c.nome for c in COLUNAS_ORIGEM if c.valor_usd)
 
 # Colunas de zona: (coluna silver, coluna do taxi_zone_lookup no bronze).
 COLUNAS_ZONA = (("borough", "Borough"), ("zone", "Zone"), ("service_zone", "service_zone"))
+# (lado, coluna) de cada coluna de zona na silver: pu_borough, ..., do_service_zone.
+ZONAS_SILVER = tuple((lado, nome) for lado in ("pu", "do") for nome, _ in COLUNAS_ZONA)
 
 # Ordem de colunas do INSERT (= ordem do DDL).
 COLUNAS_SILVER: tuple[str, ...] = (
     "mes_referencia",
     *(c.nome for c in COLUNAS_ORIGEM),
-    *(f"{lado}_{nome}" for lado in ("pu", "do") for nome, _ in COLUNAS_ZONA),
+    *(f"{lado}_{nome}" for lado, nome in ZONAS_SILVER),
     "schema_version",
     "flag_qualidade",
     "carregado_em",
@@ -83,38 +84,46 @@ COLUNAS_SILVER: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class SqlSilver:
-    mes: date
     sql: str  # com placeholders ${project}/${bronze}/${silver}
     ausentes: tuple[str, ...]  # colunas-alvo sem origem no mês (viram NULL)
     ignoradas: tuple[str, ...]  # colunas de origem fora do mapeamento
 
 
-def _indice_origem(entrada: EntradaCatalogo) -> dict[str, tuple[str, str]]:
-    """nome em minúsculas -> (nome original, tipo Arrow). Falha se dois nomes só diferirem na grafia."""
-    indice: dict[str, tuple[str, str]] = {}
+def _indice_origem(entrada: EntradaCatalogo) -> dict[str, Coluna]:
+    """nome em minúsculas -> coluna de origem. Falha se dois nomes só diferirem na grafia."""
+    indice: dict[str, Coluna] = {}
     for coluna in entrada.colunas:
         chave = coluna.nome.lower()
         if chave in indice:
             raise ValueError(
-                f"{formatar_mes(entrada.mes_referencia)}: colunas {indice[chave][0]!r} e "
+                f"{formatar_mes(entrada.mes_referencia)}: colunas {indice[chave].nome!r} e "
                 f"{coluna.nome!r} só diferem na grafia"
             )
-        indice[chave] = (coluna.nome, coluna.tipo)
+        indice[chave] = coluna
     return indice
 
 
-def _expressao(alvo: ColunaAlvo, indice: dict[str, tuple[str, str]]) -> str | None:
+def _expressao(alvo: ColunaAlvo, indice: dict[str, Coluna]) -> str | None:
     """SAFE_CAST da coluna de origem, ou None se ela não existir (ou não tiver dados) no mês."""
     origem = indice.get(alvo.origem.lower())
-    if origem is None or origem[1] == TIPO_ARROW_SEM_DADOS:
+    if origem is None or origem.tipo == TIPO_ARROW_SEM_DADOS:
         return None
-    return f"SAFE_CAST(`{origem[0]}` AS {alvo.tipo})"
+    return f"SAFE_CAST(`{origem.nome}` AS {alvo.tipo})"
+
+
+def _literal_date(mes: date) -> str:
+    return f"DATE '{mes.isoformat()}'"
+
+
+def _filtro_particao(mes: date) -> str:
+    """Filtro que cobre a partição mensal inteira (o DELETE vira operação só de metadados)."""
+    return f"mes_referencia >= {_literal_date(mes)} AND mes_referencia < {_literal_date(somar_meses(mes, 1))}"
 
 
 def _flag_qualidade(mes: date) -> str:
     """CASE com o primeiro problema da linha, na ordem de avaliação documentada."""
     inicio = f"DATETIME '{mes.isoformat()} 00:00:00'"
-    fim = f"DATETIME '{proximo_mes(mes).isoformat()} 00:00:00'"
+    fim = f"DATETIME '{somar_meses(mes, 1).isoformat()} 00:00:00'"
     valores_negativos = " OR ".join(f"o.{c} < 0" for c in COLUNAS_VALOR)
     return f"""CASE
       WHEN o.pu_location_id IS NULL OR o.do_location_id IS NULL THEN 'SEM_LOCATION_ID'
@@ -139,13 +148,10 @@ def gerar_sql_silver(entrada: EntradaCatalogo) -> SqlSilver:
             expressao = f"CAST(NULL AS {alvo.tipo})"
         selecao.append(f"{expressao} AS {alvo.nome}")
     mapeadas = {alvo.origem.lower() for alvo in COLUNAS_ORIGEM}
-    ignoradas = tuple(nome for chave, (nome, _) in indice.items() if chave not in mapeadas)
+    ignoradas = tuple(c.nome for chave, c in indice.items() if chave not in mapeadas)
 
-    colunas_zona = [
-        f"zona_{lado}.{silver} AS {lado}_{silver}" for lado in ("pu", "do") for silver, _ in COLUNAS_ZONA
-    ]
+    colunas_zona = [f"zona_{lado}.{nome} AS {lado}_{nome}" for lado, nome in ZONAS_SILVER]
     agregados_zona = ", ".join(f"ANY_VALUE({origem}) AS {silver}" for silver, origem in COLUNAS_ZONA)
-    data_mes = f"DATE '{mes.isoformat()}'"
     virgula = ",\n        "
 
     sql = f"""-- Gerado por ingestion/silver_sql.py para {formatar_mes(mes)} (schema {entrada.schema_version}). Não editar à mão.
@@ -155,7 +161,7 @@ BEGIN
   BEGIN TRANSACTION;
 
   DELETE FROM {TABELA_SILVER}
-  WHERE mes_referencia = {data_mes};
+  WHERE {_filtro_particao(mes)};
 
   INSERT INTO {TABELA_SILVER} (
     {", ".join(COLUNAS_SILVER)}
@@ -173,7 +179,7 @@ BEGIN
       GROUP BY LocationID
     )
   SELECT
-    {data_mes} AS mes_referencia,
+    {_literal_date(mes)} AS mes_referencia,
     {", ".join(f"o.{c.nome}" for c in COLUNAS_ORIGEM)},
     {", ".join(colunas_zona)},
     '{entrada.schema_version}' AS schema_version,
@@ -189,7 +195,7 @@ EXCEPTION WHEN ERROR THEN
   RAISE USING MESSAGE = @@error.message;
 END;
 """
-    return SqlSilver(mes=mes, sql=sql, ausentes=tuple(ausentes), ignoradas=ignoradas)
+    return SqlSilver(sql=sql, ausentes=tuple(ausentes), ignoradas=ignoradas)
 
 
 def gerar_sql_contagem(mes: date) -> str:
@@ -198,7 +204,7 @@ def gerar_sql_contagem(mes: date) -> str:
   COUNT(*) AS linhas_silver,
   COUNTIF(flag_qualidade != 'OK') AS linhas_descartadas
 FROM {TABELA_SILVER}
-WHERE mes_referencia = DATE '{mes.isoformat()}'
+WHERE {_filtro_particao(mes)}
 """
 
 
@@ -210,16 +216,16 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         prog="python -m ingestion.silver_sql",
         description="Imprime o SQL bronze -> silver de um mês, gerado a partir do catálogo.",
     )
-    parser.add_argument("--mes", type=parse_mes, required=True, help="mês (AAAA-MM)")
+    parser.add_argument("--mes", type=arg_mes, required=True, help="mês (AAAA-MM)")
     parser.add_argument(
-        "--catalogo", type=Path, default=Path("docs/schema") / ARQUIVO_CSV, help="CSV do catálogo"
+        "--catalogo", type=Path, default=PASTA_CATALOGO / ARQUIVO_CSV, help="CSV do catálogo"
     )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
+    configurar_logging()
     entradas = {e.mes_referencia: e for e in carregar_csv(args.catalogo)}
     entrada = entradas.get(args.mes)
     if entrada is None:

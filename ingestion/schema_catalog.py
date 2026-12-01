@@ -21,10 +21,9 @@ import hashlib
 import json
 import logging
 import sys
-import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 
 import aiohttp
@@ -32,26 +31,27 @@ import fsspec
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from ingestion.cli import arg_mes, configurar_logging
+from ingestion.log import agora, descrever_erro
 from ingestion.meses import (
+    STATUS_INDISPONIVEL,
+    USER_AGENT,
+    MesIndisponivel,
     formatar_faixas,
     formatar_mes,
     iterar_meses,
     nome_arquivo,
-    parse_mes,
     url_origem,
 )
+from ingestion.retry import repetir
 
 logger = logging.getLogger(__name__)
 
-USER_AGENT = "nyc-taxi-pipeline/0.1"
 TIMEOUT_HTTP_S = 60
 # Sem bloco pequeno, o fsspec leria blocos de 5 MB; o rodapé tem poucos KB.
 BLOCO_LEITURA_BYTES = 64 * 1024
-TENTATIVAS = 3
-ESPERA_INICIAL_S = 2.0
-# A CDN da TLC responde 403 (e não 404) para mês ainda não publicado.
-STATUS_INDISPONIVEL = frozenset({403, 404})
 
+PASTA_CATALOGO = Path("docs/schema")
 ARQUIVO_CSV = "catalogo_schemas.csv"
 ARQUIVO_RELATORIO = "diferencas.md"
 CAMPOS_CSV = (
@@ -64,10 +64,6 @@ CAMPOS_CSV = (
     "colunas",
     "catalogado_em",
 )
-
-
-class MesIndisponivel(Exception):
-    """O arquivo do mês não existe na origem (ainda não publicado)."""
 
 
 @dataclass(frozen=True)
@@ -127,15 +123,20 @@ def eh_indisponivel(erro: BaseException) -> bool:
     return isinstance(erro, FileNotFoundError) and erro.__cause__ is None
 
 
+_ERROS_DE_LEITURA = (aiohttp.ClientError, TimeoutError, OSError)
+
+
 def _ler_rodape(url: str) -> tuple[pa.Schema, int]:
-    if url.startswith(("http://", "https://")):
-        arquivo = _sistema_http().open(
-            url, "rb", block_size=BLOCO_LEITURA_BYTES, cache_type="bytes"
-        )
-    else:
-        arquivo = fsspec.open(url, "rb").open()
-    with arquivo:
-        metadados = pq.read_metadata(arquivo)
+    try:
+        if url.startswith(("http://", "https://")):
+            with _sistema_http().open(url, "rb", block_size=BLOCO_LEITURA_BYTES, cache_type="bytes") as f:
+                metadados = pq.read_metadata(f)
+        else:
+            metadados = pq.read_metadata(url)
+    except _ERROS_DE_LEITURA as erro:
+        if eh_indisponivel(erro):
+            raise MesIndisponivel(url) from erro
+        raise
     return metadados.schema.to_arrow_schema(), metadados.num_rows
 
 
@@ -143,23 +144,9 @@ def ler_schema(url: str) -> tuple[pa.Schema, int]:
     """Schema Arrow e nº de linhas de um Parquet, lendo só o rodapé.
 
     Aceita URL HTTP(S) ou caminho local. Levanta MesIndisponivel em 403/404 e
-    repete até TENTATIVAS vezes em erros de rede/5xx.
+    repete (retry.repetir) em erros de rede/5xx.
     """
-    for tentativa in range(1, TENTATIVAS + 1):
-        try:
-            return _ler_rodape(url)
-        except (aiohttp.ClientError, TimeoutError, OSError) as erro:
-            if eh_indisponivel(erro):
-                raise MesIndisponivel(url) from erro
-            if tentativa == TENTATIVAS:
-                raise
-            espera = ESPERA_INICIAL_S * 2 ** (tentativa - 1)
-            logger.warning(
-                "falha ao ler %s (tentativa %d/%d): %r; nova tentativa em %.0fs",
-                url, tentativa, TENTATIVAS, erro, espera,
-            )
-            time.sleep(espera)
-    raise AssertionError("inalcançável")
+    return repetir(lambda: _ler_rodape(url), lambda erro: isinstance(erro, _ERROS_DE_LEITURA), url)
 
 
 # ---------------------------------------------------------------- catálogo
@@ -195,11 +182,19 @@ def atribuir_versao(schema_hash: str, versoes_conhecidas: dict[str, str]) -> str
 def catalogar_mes(
     mes: date, versoes_conhecidas: dict[str, str], url: str | None = None
 ) -> EntradaCatalogo:
-    """Lê o schema do mês e monta a entrada do catálogo.
-
-    `url` permite apontar para outro local (ex.: arquivo já baixado pela ingestão).
-    """
+    """Lê o schema do mês (por padrão, na CDN da TLC) e monta a entrada do catálogo."""
     schema, linhas = ler_schema(url or url_origem(mes))
+    return entrada_do_schema(mes, schema, linhas, versoes_conhecidas)
+
+
+def entrada_do_schema(
+    mes: date, schema: pa.Schema, linhas: int, versoes_conhecidas: dict[str, str]
+) -> EntradaCatalogo:
+    """Monta a entrada do catálogo a partir de um schema já lido.
+
+    A ingestão usa esta função com o rodapé do arquivo que ela mesma baixou
+    (pq.read_metadata), sem ler o rodapé de novo.
+    """
     colunas = colunas_de(schema)
     schema_hash = calcular_hash(colunas)
     return EntradaCatalogo(
@@ -209,7 +204,7 @@ def catalogar_mes(
         colunas=colunas,
         schema_hash=schema_hash,
         schema_version=atribuir_versao(schema_hash, versoes_conhecidas),
-        catalogado_em=datetime.now(timezone.utc).replace(microsecond=0),
+        catalogado_em=agora().replace(microsecond=0),
     )
 
 
@@ -321,21 +316,14 @@ def gerar_relatorio(
 # ---------------------------------------------------------------- CLI
 
 
-def _arg_mes(texto: str) -> date:
-    try:
-        return parse_mes(texto)
-    except ValueError as erro:
-        raise argparse.ArgumentTypeError(str(erro)) from erro
-
-
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m ingestion.schema_catalog",
         description="Cataloga o schema dos Parquet mensais da TLC lendo só o rodapé.",
     )
-    parser.add_argument("--start", type=_arg_mes, required=True, help="primeiro mês (AAAA-MM)")
-    parser.add_argument("--end", type=_arg_mes, required=True, help="último mês, inclusivo (AAAA-MM)")
-    parser.add_argument("--out", type=Path, default=Path("docs/schema"), help="pasta de saída")
+    parser.add_argument("--start", type=arg_mes, required=True, help="primeiro mês (AAAA-MM)")
+    parser.add_argument("--end", type=arg_mes, required=True, help="último mês, inclusivo (AAAA-MM)")
+    parser.add_argument("--out", type=Path, default=PASTA_CATALOGO, help="pasta de saída")
     args = parser.parse_args(argv)
     if args.start > args.end:
         parser.error("--start deve ser anterior ou igual a --end")
@@ -344,7 +332,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    configurar_logging()
 
     caminho_csv = args.out / ARQUIVO_CSV
     catalogo = {e.mes_referencia: e for e in carregar_csv(caminho_csv)}
@@ -362,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         except Exception as erro:  # um mês com problema não interrompe os demais
             logger.exception("%s: falha ao catalogar", rotulo)
-            falhas.append((mes, f"{type(erro).__name__}: {erro}"))
+            falhas.append((mes, descrever_erro(erro)))
             continue
         catalogo[mes] = entrada
         logger.info(
@@ -377,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         f"--end {formatar_mes(args.end)} --out {args.out}"
     )
     relatorio = gerar_relatorio(
-        catalogo.values(), indisponiveis, falhas, comando, datetime.now(timezone.utc)
+        catalogo.values(), indisponiveis, falhas, comando, agora()
     )
     (args.out / ARQUIVO_RELATORIO).write_text(relatorio, encoding="utf-8")
     logger.info(

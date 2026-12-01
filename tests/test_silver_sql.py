@@ -85,7 +85,7 @@ def test_colunas_que_so_diferem_na_grafia_falham():
 def test_sql_do_mes_dezembro(catalogo):
     sql = ss.gerar_sql_silver(catalogo["2024-12"]).sql
     assert "FROM `${project}.${bronze}.yellow_trips_202412`" in sql
-    assert "WHERE mes_referencia = DATE '2024-12-01';" in sql
+    assert "WHERE mes_referencia >= DATE '2024-12-01' AND mes_referencia < DATE '2025-01-01';" in sql
     assert "DATE '2024-12-01' AS mes_referencia" in sql
     assert "o.pickup_datetime < DATETIME '2024-12-01 00:00:00'" in sql
     assert "o.pickup_datetime >= DATETIME '2025-01-01 00:00:00'" in sql
@@ -107,6 +107,12 @@ def test_ordem_das_flags(catalogo):
         assert f"o.{coluna} < 0" in sql
 
 
+def test_colunas_em_usd_marcadas():
+    # toda coluna FLOAT64 além da distância é valor em USD; esquecer o valor_usd tiraria ela do VALOR_NEGATIVO
+    float64 = {c.nome for c in ss.COLUNAS_ORIGEM if c.tipo == "FLOAT64"} - {"trip_distance"}
+    assert set(ss.COLUNAS_VALOR) == float64 and len(ss.COLUNAS_VALOR) == 9
+
+
 def test_renderizado_sem_placeholders(catalogo):
     sql = renderizar(ss.gerar_sql_silver(catalogo["2024-01"]).sql, VALORES)
     assert "${" not in sql
@@ -117,7 +123,7 @@ def test_renderizado_sem_placeholders(catalogo):
 def test_sql_contagem():
     sql = renderizar(ss.gerar_sql_contagem(date(2024, 1, 1)), VALORES)
     assert "FROM `p.s.yellow_trips`" in sql
-    assert "WHERE mes_referencia = DATE '2024-01-01'" in sql
+    assert "WHERE mes_referencia >= DATE '2024-01-01' AND mes_referencia < DATE '2024-02-01'" in sql
 
 
 # ---------------------------------------------------------------- CLI

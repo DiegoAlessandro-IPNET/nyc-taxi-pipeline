@@ -17,16 +17,18 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-VARIAVEIS_AMBIENTE = {
-    "project": "GCP_PROJECT_ID",
-    "bronze": "BQ_DATASET_BRONZE",
-    "silver": "BQ_DATASET_SILVER",
-    "gold": "BQ_DATASET_GOLD",
-}
+from ingestion.config import PLACEHOLDERS_SQL, VARIAVEIS
+
+# placeholder -> variável de ambiente (derivado do config.py, fonte única)
+VARIAVEIS_AMBIENTE = {chave: VARIAVEIS[campo] for chave, campo in PLACEHOLDERS_SQL.items()}
 
 
 def valores_do_ambiente(ambiente: Mapping[str, str] = os.environ) -> dict[str, str]:
-    """Valores dos placeholders a partir das variáveis de ambiente definidas."""
+    """Valores dos placeholders a partir das variáveis de ambiente definidas.
+
+    Aceita ambiente parcial (a CLI só precisa das variáveis usadas no arquivo);
+    a ingestão usa Config.valores_sql(), que exige todas.
+    """
     return {chave: ambiente[var] for chave, var in VARIAVEIS_AMBIENTE.items() if var in ambiente}
 
 

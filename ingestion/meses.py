@@ -10,8 +10,16 @@ from collections.abc import Iterable, Iterator
 from datetime import date
 
 TLC_BASE_URL = "https://d37ci6vzurychx.cloudfront.net/trip-data"
+URL_ZONAS = "https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv"
+USER_AGENT = "nyc-taxi-pipeline/0.1"
+# A CDN da TLC responde 403 (e não 404) para mês ainda não publicado.
+STATUS_INDISPONIVEL = frozenset({403, 404})
 
 _FORMATO_MES = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+class MesIndisponivel(Exception):
+    """O arquivo do mês não existe na origem (ainda não publicado)."""
 
 
 def parse_mes(texto: str) -> date:
@@ -30,9 +38,10 @@ def formatar_mes(mes: date) -> str:
     return f"{mes.year:04d}-{mes.month:02d}"
 
 
-def proximo_mes(mes: date) -> date:
-    """Primeiro dia do mês seguinte."""
-    return date(mes.year + mes.month // 12, mes.month % 12 + 1, 1)
+def somar_meses(mes: date, quantidade: int) -> date:
+    """Primeiro dia do mês `quantidade` meses depois (negativo = antes), ex.: (2026-01, -2) -> 2025-11."""
+    indice = mes.year * 12 + (mes.month - 1) + quantidade
+    return date(indice // 12, indice % 12 + 1, 1)
 
 
 def iterar_meses(inicio: date, fim: date) -> Iterator[date]:
@@ -42,7 +51,7 @@ def iterar_meses(inicio: date, fim: date) -> Iterator[date]:
     atual = date(inicio.year, inicio.month, 1)
     while atual <= fim:
         yield atual
-        atual = proximo_mes(atual)
+        atual = somar_meses(atual, 1)
 
 
 def formatar_faixas(meses: Iterable[date]) -> str:
@@ -53,7 +62,7 @@ def formatar_faixas(meses: Iterable[date]) -> str:
     faixas: list[tuple[date, date]] = []
     inicio = fim = ordenados[0]
     for mes in ordenados[1:]:
-        if mes == proximo_mes(fim):
+        if mes == somar_meses(fim, 1):
             fim = mes
             continue
         faixas.append((inicio, fim))
