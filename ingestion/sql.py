@@ -9,6 +9,8 @@ Placeholders:
 Uso (imprime o SQL pronto, para conferir ou mandar ao bq):
     python -m ingestion.sql transformations/ddl/silver/yellow_trips.sql \
         | bq query --use_legacy_sql=false --location=us-central1
+
+--gold-mes AAAA-MM reduz o período do gold a um mês (conferência antes do período inteiro).
 """
 
 from __future__ import annotations
@@ -20,8 +22,10 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from ingestion.cli import arg_mes
 from ingestion.config import PLACEHOLDERS_SQL, VARIAVEIS
 from ingestion.parametros_gold import valores_sql as valores_parametros_gold
+from ingestion.parametros_gold import valores_sql_de_um_mes
 
 # placeholder -> variável de ambiente (derivado do config.py, fonte única)
 VARIAVEIS_AMBIENTE = {chave: VARIAVEIS[campo] for chave, campo in PLACEHOLDERS_SQL.items()}
@@ -59,9 +63,15 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m ingestion.sql", description="Imprime um arquivo SQL com os placeholders trocados."
     )
     parser.add_argument("arquivo", type=Path)
+    parser.add_argument(
+        "--gold-mes", type=arg_mes, metavar="AAAA-MM", help="reduz o período do gold a este mês (só para conferência)"
+    )
     args = parser.parse_args(argv)
+    valores = valores_do_ambiente()
+    if args.gold_mes:
+        valores |= valores_sql_de_um_mes(args.gold_mes)
     try:
-        sys.stdout.write(renderizar_arquivo(args.arquivo))
+        sys.stdout.write(renderizar_arquivo(args.arquivo, valores))
     except ValueError as erro:
         parser.error(str(erro))
     return 0

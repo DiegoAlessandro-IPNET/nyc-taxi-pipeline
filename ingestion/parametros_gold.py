@@ -74,3 +74,12 @@ def valores_sql(parametros: Mapping[str, Parametro] = PARAMETROS_GOLD) -> dict[s
     """Texto de cada placeholder: datas em ISO (o SQL escreve DATE '...'), números como literais."""
     _validar(parametros)
     return {chave: valor.isoformat() if isinstance(valor, date) else repr(valor) for chave, valor in parametros.items()}
+
+
+def valores_sql_de_um_mes(mes: date) -> dict[str, str]:
+    """valores_sql() com o período reduzido a um mês: conferência barata antes do período inteiro.
+
+    Só a CLI ingestion.sql (--gold-mes) e o teste no BigQuery (GOLD_MES) usam; o pipeline
+    monta sempre o período de PARAMETROS_GOLD.
+    """
+    return valores_sql({**PARAMETROS_GOLD, "gold_mes_inicio": mes, "gold_mes_fim": mes})

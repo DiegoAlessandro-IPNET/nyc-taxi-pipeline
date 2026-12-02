@@ -86,6 +86,14 @@ python -m ingestion.sql transformations/gold/agg_corridas_dia.sql \
 bq show --format=prettyjson lab-da-academy:diego_gold.agg_corridas_dia | grep -iE 'expiration|clustering' -A2
 ```
 
+**Conferência com um mês só, antes do período inteiro.** Serve para gastar pouco da cota diária de consulta: `--gold-mes` reduz o período a um mês, e `GOLD_MES` faz o mesmo no teste de comparação. A tabela fica parcial até a montagem completa substituí-la.
+
+```bash
+python -m ingestion.sql transformations/gold/agg_corridas_dia.sql --gold-mes 2022-01 \
+  | bq query --use_legacy_sql=false --location=us-central1
+GOLD_MES=2022-01 RODAR_TESTES_BIGQUERY=1 pytest -m bigquery -v   # exige as variáveis de ambiente de "Testes"
+```
+
 No pipeline, o `ingestion/main.py` reconstrói o gold uma vez no fim da execução, se algum mês deu certo. Para pular, use `--skip-gold`; o backfill usa essa opção para rodar o `--dry_run` acima com a silver completa antes de montar o gold.
 
 ## Consultas

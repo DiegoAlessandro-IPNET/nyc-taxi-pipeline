@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from ingestion.parametros_gold import PARAMETROS_GOLD, ParametrosInvalidos, valores_sql
+from ingestion.parametros_gold import PARAMETROS_GOLD, ParametrosInvalidos, valores_sql, valores_sql_de_um_mes
 from ingestion.sql import renderizar
 
 
@@ -15,6 +15,15 @@ def test_valores_padrao_da_entrega():
         "regra_duracao_maxima_horas": "24",
         "regra_location_id_min": "1",
         "regra_location_id_max": "263",
+    }
+
+
+def test_valores_de_um_mes_so_mudam_o_periodo():
+    valores = valores_sql_de_um_mes(date(2022, 3, 1))
+    assert (valores["gold_mes_inicio"], valores["gold_mes_fim"]) == ("2022-03-01", "2022-03-01")
+    periodo = {"gold_mes_inicio", "gold_mes_fim"}
+    assert {k: v for k, v in valores.items() if k not in periodo} == {
+        k: v for k, v in valores_sql().items() if k not in periodo
     }
 
 

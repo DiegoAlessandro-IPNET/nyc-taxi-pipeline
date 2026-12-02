@@ -9,6 +9,11 @@ Roda no BigQuery de verdade, por isso fica fora da suíte padrão. Precisa de:
 Só leitura: lê uns 7 GB da silver (cerca de US$ 0,04) e quase nada do gold.
 
     RODAR_TESTES_BIGQUERY=1 pytest -m bigquery
+
+Com GOLD_MES=AAAA-MM, compara só esse mês (uns 0,5 GB da silver). O gold tem de ter sido
+montado com o mesmo mês (python -m ingestion.sql --gold-mes AAAA-MM ...):
+
+    GOLD_MES=2022-01 RODAR_TESTES_BIGQUERY=1 pytest -m bigquery
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ from typing import Any
 import pytest
 
 from ingestion.config import Config
+from ingestion.meses import parse_mes
+from ingestion.parametros_gold import valores_sql_de_um_mes
 from ingestion.sql import renderizar
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -54,11 +61,14 @@ def consultar() -> Callable[[str], Linhas]:
     """Roda um SQL com placeholders e devolve as linhas como tuplas."""
     bigquery = pytest.importorskip("google.cloud.bigquery")
     config = Config.do_ambiente()
+    valores = config.valores_sql()
+    if gold_mes := os.environ.get("GOLD_MES"):
+        valores = {**valores, **valores_sql_de_um_mes(parse_mes(gold_mes))}
     cliente = bigquery.Client(project=config.projeto, location=config.localizacao)
     job_config = bigquery.QueryJobConfig(maximum_bytes_billed=LIMITE_BYTES)
 
     def _consultar(sql: str) -> Linhas:
-        resultado = cliente.query(renderizar(sql, config.valores_sql()), job_config=job_config).result()
+        resultado = cliente.query(renderizar(sql, valores), job_config=job_config).result()
         return [tuple(linha.values()) for linha in resultado]
 
     return _consultar
