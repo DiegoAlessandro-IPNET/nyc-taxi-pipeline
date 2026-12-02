@@ -36,21 +36,23 @@ Uma linha por **mês do arquivo (`mes_referencia`) × dia do embarque × `paymen
 - Agrupe pelo `do_location_id`, e não pelo nome, porque o lookup da TLC repete nomes: `Corona` aparece em 56 e 57, e `Governor's Island/Ellis Island/Liberty Island` aparece em 103, 104 e 105.
 - 264 (`Unknown`) e 265 (`Outside of NYC`) não são zonas de NYC.
 
-## Regra de corrida válida [SUPOSIÇÃO]
+## Regra de corrida válida
 
-A regra ainda não foi validada com o time. Uma corrida é **válida** se cumpre as seis condições:
+Definida no enunciado e usada só quando a questão pede (hoje, a Q4). Uma corrida é **válida** se cumpre as seis condições:
 
 | # | Condição | Válida se | Contagem de falha |
 |---|---|---|---|
 | 1 | distância | `trip_distance > 0` | `falha_distancia` |
 | 2 | valor | `total_amount > 0` | `falha_valor` |
 | 3 | ordem | `dropoff_datetime > pickup_datetime` | `falha_ordem` |
-| 4 | duração | `dropoff_datetime <= pickup_datetime + 24 h` | `falha_duracao` |
-| 5 | origem | `pu_location_id` entre 1 e 263 | `falha_origem` |
-| 6 | destino | `do_location_id` entre 1 e 263 | `falha_destino` |
+| 4 | duração | entre 60 e 10800 segundos, inclusive | `falha_duracao` |
+| 5 | origem | `pu_location_id` entre 1 e 263, inclusive | `falha_origem` |
+| 6 | destino | `do_location_id` entre 1 e 263, inclusive | `falha_destino` |
 
 - **Valor `NULL`** numa condição conta como falha. Em 2022, essas colunas não têm nulos.
-- **As condições são independentes.** Uma corrida com dropoff antes do pickup falha a condição 3, mas não a 4.
+- **As condições são contadas em separado.** Uma corrida com dropoff antes do pickup, ou igual a ele, falha as condições 3 e 4: a duração fica abaixo de 60 s.
+- **Duração por `DATETIME_ADD`:** o `dropoff` tem de ficar entre `pickup + 60 s` e `pickup + 10800 s`. O `DATETIME_DIFF(..., SECOND)` conta viradas de segundo e ignoraria frações. Em 2022 não há frações.
+- **Sem limites de distância ou de valor:** o enunciado não os tem. Corridas com distância ou valor absurdos continuam válidas.
 - **Os limites ficam num lugar só:** o dicionário `PARAMETROS_GOLD` em [`ingestion/parametros_gold.py`](../../ingestion/parametros_gold.py). O `ingestion/sql.py` os coloca no SQL como `${regra_*}`. O mesmo dicionário serve ao SQL do gold e às consultas de referência na silver, e valida os tipos: um número que não é número não chega ao SQL.
 
 **Por que a regra fica no gold, e não na silver:**
@@ -63,10 +65,12 @@ A regra ainda não foi validada com o time. Uma corrida é **válida** se cumpre
   - `FORA_DO_MES` só existe na flag.
   - `VALOR_NEGATIVO` olha as 10 colunas em USD, e a regra só olha `total_amount > 0`.
   - A regra tem limite de duração e de faixa de LocationID, e a flag não tem.
+  - A flag aceita horários iguais e `total_amount` igual a 0, e a regra não.
+- **A flag não é a regra de corrida válida:** em 2022, 849.633 corridas com flag `OK` são inválidas, e 1.155 com outra flag são válidas (contado nos Parquet da TLC).
 
 ## Como mudar um limite ou o período
 
-1. Editar `PARAMETROS_GOLD` em `ingestion/parametros_gold.py`. O comentário de cada chave diz o que ela controla. A duração é em horas inteiras.
+1. Editar `PARAMETROS_GOLD` em `ingestion/parametros_gold.py`. O comentário de cada chave diz o que ela controla. A duração é em segundos inteiros.
 2. Rodar `pytest`. O teste `test_valores_padrao_da_entrega` falha de propósito, como lembrete de atualizar esta página.
 3. Reconstruir o gold (abaixo) e atualizar esta página.
 

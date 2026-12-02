@@ -15,7 +15,8 @@ def test_valores_padrao_da_entrega():
         "gold_mes_fim": "2022-12-01",
         "regra_distancia_minima": "0",
         "regra_valor_minimo": "0",
-        "regra_duracao_maxima_horas": "24",
+        "regra_duracao_min_segundos": "60",
+        "regra_duracao_max_segundos": "10800",
         "regra_location_id_min": "1",
         "regra_location_id_max": "263",
     }
@@ -51,8 +52,9 @@ def test_numero_decimal_vira_literal():
         ("regra_distancia_minima", "0; DROP TABLE x"),
         ("regra_valor_minimo", True),
         ("regra_valor_minimo", float("nan")),
-        ("regra_duracao_maxima_horas", 1.5),  # INTERVAL ... HOUR exige inteiro
-        ("regra_duracao_maxima_horas", 0),
+        ("regra_duracao_min_segundos", 1.5),  # INTERVAL ... SECOND exige inteiro
+        ("regra_duracao_min_segundos", -1),
+        ("regra_duracao_max_segundos", 59),  # menor que o mínimo
         ("regra_location_id_min", 300),  # maior que o máximo
     ],
 )

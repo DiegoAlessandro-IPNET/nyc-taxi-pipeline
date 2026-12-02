@@ -98,7 +98,7 @@ GCP_PROJECT_ID=lab-da-academy BQ_DATASET_BRONZE=diego_bronze BQ_DATASET_SILVER=d
 
 A silver não descarta linhas. `flag_qualidade` guarda `OK` ou o primeiro problema técnico encontrado, e alimenta `linhas_descartadas` no log de execução.
 
-O gold **não usa** a `flag_qualidade`: as consultas do dashboard usam todas as corridas e aplicam a regra de corrida válida, que é outra ([`gold_agg_corridas_dia.md`](gold_agg_corridas_dia.md#regra-de-corrida-válida-suposição)).
+O gold **não usa** a `flag_qualidade`: as consultas do dashboard usam todas as corridas e aplicam a regra de corrida válida, que é outra ([`gold_agg_corridas_dia.md`](gold_agg_corridas_dia.md#regra-de-corrida-válida)).
 
 As flags são avaliadas nesta ordem, e a primeira que valer é a gravada:
 

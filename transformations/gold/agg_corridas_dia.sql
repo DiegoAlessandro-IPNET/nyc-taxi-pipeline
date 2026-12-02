@@ -9,7 +9,7 @@
 -- de ingestion/parametros_gold.py. Todos são trocados por ingestion/sql.py.
 --
 -- - Não descarta corridas: as consultas usam todas as corridas do período, válidas ou
---   não. A regra de corrida válida [SUPOSIÇÃO] só conta as inválidas.
+--   não. A regra de corrida válida (do enunciado) só conta as inválidas.
 -- - Uma corrida inválida conta uma vez em corridas_invalidas e uma vez em cada falha_*
 --   que tiver. Valor NULL numa condição conta como falha.
 -- - Lê só os meses do período da entrega (mes_referencia), para que as respostas não
@@ -40,12 +40,12 @@ CREATE OR REPLACE TABLE `${project}.${gold}.agg_corridas_dia` (
   soma_trip_distance  FLOAT64 OPTIONS (description = 'SUM(trip_distance), em milhas.'),
   qtd_trip_distance   INT64   OPTIONS (description = 'COUNT(trip_distance): corridas com trip_distance não nulo. Média = SUM(soma_trip_distance) / SUM(qtd_trip_distance).'),
 
-  -- regra de corrida válida [SUPOSIÇÃO]
+  -- regra de corrida válida (do enunciado)
   corridas_invalidas  INT64   OPTIONS (description = 'Corridas que falham pelo menos uma das seis condições (cada corrida conta uma vez).'),
   falha_distancia     INT64   OPTIONS (description = 'Corridas com trip_distance nulo ou <= ${regra_distancia_minima}.'),
   falha_valor         INT64   OPTIONS (description = 'Corridas com total_amount nulo ou <= ${regra_valor_minimo}.'),
   falha_ordem         INT64   OPTIONS (description = 'Corridas com pickup ou dropoff nulo, ou com dropoff que não é posterior ao pickup.'),
-  falha_duracao       INT64   OPTIONS (description = 'Corridas com pickup ou dropoff nulo, ou com dropoff mais de ${regra_duracao_maxima_horas} h depois do pickup.'),
+  falha_duracao       INT64   OPTIONS (description = 'Corridas com pickup ou dropoff nulo, ou com duração fora de ${regra_duracao_min_segundos}..${regra_duracao_max_segundos} segundos.'),
   falha_origem        INT64   OPTIONS (description = 'Corridas com pu_location_id nulo ou fora de ${regra_location_id_min}..${regra_location_id_max}.'),
   falha_destino       INT64   OPTIONS (description = 'Corridas com do_location_id nulo ou fora de ${regra_location_id_min}..${regra_location_id_max}.')
 )
@@ -71,7 +71,7 @@ WITH
       NOT COALESCE(trip_distance > ${regra_distancia_minima}, FALSE) AS falha_distancia,
       NOT COALESCE(total_amount > ${regra_valor_minimo}, FALSE) AS falha_valor,
       NOT COALESCE(dropoff_datetime > pickup_datetime, FALSE) AS falha_ordem,
-      NOT COALESCE(dropoff_datetime <= DATETIME_ADD(pickup_datetime, INTERVAL ${regra_duracao_maxima_horas} HOUR), FALSE) AS falha_duracao,
+      NOT COALESCE(dropoff_datetime BETWEEN DATETIME_ADD(pickup_datetime, INTERVAL ${regra_duracao_min_segundos} SECOND) AND DATETIME_ADD(pickup_datetime, INTERVAL ${regra_duracao_max_segundos} SECOND), FALSE) AS falha_duracao,
       NOT COALESCE(pu_location_id BETWEEN ${regra_location_id_min} AND ${regra_location_id_max}, FALSE) AS falha_origem,
       NOT COALESCE(do_location_id BETWEEN ${regra_location_id_min} AND ${regra_location_id_max}, FALSE) AS falha_destino
     FROM `${project}.${silver}.yellow_trips`

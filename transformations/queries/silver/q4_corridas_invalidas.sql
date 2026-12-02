@@ -7,7 +7,7 @@ WITH
       NOT COALESCE(trip_distance > ${regra_distancia_minima}, FALSE) AS falha_distancia,
       NOT COALESCE(total_amount > ${regra_valor_minimo}, FALSE) AS falha_valor,
       NOT COALESCE(dropoff_datetime > pickup_datetime, FALSE) AS falha_ordem,
-      NOT COALESCE(dropoff_datetime <= DATETIME_ADD(pickup_datetime, INTERVAL ${regra_duracao_maxima_horas} HOUR), FALSE) AS falha_duracao,
+      NOT COALESCE(dropoff_datetime BETWEEN DATETIME_ADD(pickup_datetime, INTERVAL ${regra_duracao_min_segundos} SECOND) AND DATETIME_ADD(pickup_datetime, INTERVAL ${regra_duracao_max_segundos} SECOND), FALSE) AS falha_duracao,
       NOT COALESCE(pu_location_id BETWEEN ${regra_location_id_min} AND ${regra_location_id_max}, FALSE) AS falha_origem,
       NOT COALESCE(do_location_id BETWEEN ${regra_location_id_min} AND ${regra_location_id_max}, FALSE) AS falha_destino
     FROM `${project}.${silver}.yellow_trips`

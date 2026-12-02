@@ -41,7 +41,7 @@ def test_incremental_nao_recria_nem_toca_em_outra_tabela():
     escritas = re.findall(r"(DELETE FROM|INSERT INTO) `([^`]+)`", sql)
     assert escritas == [("DELETE FROM", "p.g.agg_corridas_dia"), ("INSERT INTO", "p.g.agg_corridas_dia")]
     assert set(re.findall(r"`([^`]+)`", sql)) == {"p.g.agg_corridas_dia", "p.s.yellow_trips"}
-    assert "BETWEEN DATE" not in sql and "${" not in sql
+    assert "BETWEEN DATE '" not in sql and "${" not in sql
 
 
 def test_todos_os_meses_num_delete_e_num_insert_ordenados_e_sem_repeticao():

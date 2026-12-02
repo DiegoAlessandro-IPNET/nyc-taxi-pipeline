@@ -8,13 +8,13 @@ SQL do gold (transformations/gold/) e pelas consultas de referência na silver
 Para mudar um limite ou o período: editar PARAMETROS_GOLD, reconstruir o gold e
 atualizar docs/schema/gold_agg_corridas_dia.md. A silver não precisa ser reprocessada.
 
-Regra de corrida válida [SUPOSIÇÃO, a validar com o time]: a corrida é válida se
+Regra de corrida válida (do enunciado; só as questões que a pedem usam): a corrida é válida se
   1. distância: trip_distance > regra_distancia_minima
   2. valor:     total_amount > regra_valor_minimo
   3. ordem:     dropoff > pickup
-  4. duração:   dropoff - pickup <= regra_duracao_maxima_horas
-  5. origem:    PULocationID entre regra_location_id_min e regra_location_id_max
-  6. destino:   DOLocationID entre regra_location_id_min e regra_location_id_max
+  4. duração:   dropoff - pickup entre regra_duracao_min_segundos e regra_duracao_max_segundos, inclusive
+  5. origem:    PULocationID entre regra_location_id_min e regra_location_id_max, inclusive
+  6. destino:   DOLocationID entre regra_location_id_min e regra_location_id_max, inclusive
 Valor NULL numa condição conta como falha.
 """
 
@@ -32,16 +32,19 @@ PARAMETROS_GOLD: dict[str, Parametro] = {
     # Período da entrega: meses (mes_referencia) da silver lidos pelo gold, inclusivos.
     "gold_mes_inicio": date(2022, 1, 1),
     "gold_mes_fim": date(2022, 12, 1),
-    # Regra de corrida válida [SUPOSIÇÃO].
+    # Regra de corrida válida (do enunciado).
     "regra_distancia_minima": 0,  # milhas: válida se trip_distance > 0
     "regra_valor_minimo": 0,  # USD: válida se total_amount > 0
-    "regra_duracao_maxima_horas": 24,  # válida se dropoff - pickup <= 24 h (inteiro)
+    "regra_duracao_min_segundos": 60,  # válida se 60 s <= dropoff - pickup <= 10800 s (3 h)
+    "regra_duracao_max_segundos": 10800,
     "regra_location_id_min": 1,  # válida se PU/DOLocationID entre 1 e 263
     "regra_location_id_max": 263,  # 264 = Unknown, 265 = Outside of NYC
 }
 
 _MESES = ("gold_mes_inicio", "gold_mes_fim")
-_INTEIROS = ("regra_duracao_maxima_horas", "regra_location_id_min", "regra_location_id_max")
+_INTEIROS = (
+    "regra_duracao_min_segundos", "regra_duracao_max_segundos", "regra_location_id_min", "regra_location_id_max"
+)
 _NUMEROS = ("regra_distancia_minima", "regra_valor_minimo")
 
 
@@ -68,8 +71,8 @@ def _validar(parametros: Mapping[str, Parametro]) -> None:
         raise ParametrosInvalidos("gold_mes_inicio depois de gold_mes_fim")
     if parametros["regra_location_id_min"] > parametros["regra_location_id_max"]:
         raise ParametrosInvalidos("regra_location_id_min maior que regra_location_id_max")
-    if parametros["regra_duracao_maxima_horas"] <= 0:
-        raise ParametrosInvalidos("regra_duracao_maxima_horas deve ser positiva")
+    if not 0 <= parametros["regra_duracao_min_segundos"] <= parametros["regra_duracao_max_segundos"]:
+        raise ParametrosInvalidos("duração: esperado 0 <= regra_duracao_min_segundos <= regra_duracao_max_segundos")
 
 
 def valores_sql(parametros: Mapping[str, Parametro] = PARAMETROS_GOLD) -> dict[str, str]:

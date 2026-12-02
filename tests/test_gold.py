@@ -39,7 +39,13 @@ def test_gold_tem_as_seis_condicoes_da_regra():
 def test_gold_renderiza_os_limites_da_regra():
     sql = renderizar(_ler(GOLD), VALORES)
     assert "NOT COALESCE(trip_distance > 0, FALSE) AS falha_distancia" in sql
-    assert "INTERVAL 24 HOUR" in sql
+    assert (
+        "NOT COALESCE(dropoff_datetime BETWEEN DATETIME_ADD(pickup_datetime, INTERVAL 60 SECOND) "
+        "AND DATETIME_ADD(pickup_datetime, INTERVAL 10800 SECOND), FALSE) AS falha_duracao"
+    ) in sql
+    assert "NOT COALESCE(total_amount > 0, FALSE) AS falha_valor" in sql
+    assert "NOT COALESCE(dropoff_datetime > pickup_datetime, FALSE) AS falha_ordem" in sql
+    assert "pu_location_id BETWEEN 1 AND 263" in sql
     assert "do_location_id BETWEEN 1 AND 263" in sql
 
 

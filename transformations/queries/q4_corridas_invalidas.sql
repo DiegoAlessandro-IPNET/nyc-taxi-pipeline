@@ -4,7 +4,7 @@
 -- e, nesse caso, entra em cada contagem de falha. A contagem de inválidas é de corridas
 -- distintas. Devolve uma linha.
 --
--- A regra [SUPOSIÇÃO] e os limites estão em ingestion/parametros_gold.py; o gold já traz
+-- A regra (do enunciado) e os limites estão em ingestion/parametros_gold.py; o gold já traz
 -- as contagens por grupo, aqui só se soma.
 -- Referência direto na silver: silver/q4_corridas_invalidas.sql.
 SELECT
