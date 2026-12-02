@@ -1,0 +1,10 @@
+# Lista de permissão: nada entra no contexto, só o que a imagem usa. Assim, arquivos locais
+# (credenciais, .env, dados, testes) ficam de fora mesmo se aparecerem novos.
+*
+!requirements.txt
+!ingestion/
+!transformations/
+transformations/*
+!transformations/gold/
+**/__pycache__/
+**/*.py[cod]
