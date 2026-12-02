@@ -171,16 +171,18 @@ RODAR_TESTES_BIGQUERY=1 pytest -m bigquery -v
 ## Tamanho e resultados (montado em 02/12/2026)
 
 - **Silver lida pelo gold:** 2022-01..2022-12, 39.656.098 corridas.
-- **Gold:** 315.382 linhas, 44 MiB, sem expiração, cluster em `dia`. `SUM(corridas)` = 39.656.098, igual à silver. 561 corridas têm `dia` fora de 2022.
+- **Gold:** 316.087 linhas, 47 MiB, sem expiração, cluster em `dia` (reconstruído em 02/12 com `mes_referencia` e a duração do enunciado). `SUM(corridas)` = 39.656.098, igual à silver. 561 corridas têm `dia` fora de 2022.
 - **Montagem:** lê 3,44 GiB da silver (10 das 30 colunas), cerca de US$ 0,02.
-- **Teste gold × silver:** passou com o gold só de 2022-01 (6 de 6). O teste do ano inteiro lê 5,4 GiB da silver e ainda não foi rodado.
+- **Teste gold × silver:** passou com o gold só de 2022-01 (6 de 6), antes da inclusão de `mes_referencia` e da troca da duração. O teste do ano inteiro lê 5,4 GiB da silver e ainda não foi rodado.
+- **Q4 conferida fora do BigQuery:** os sete números são iguais aos contados direto nos 12 Parquet da TLC.
+- **Carga incremental validada** (2022-01 refeito duas vezes com `bigquery_load --atualizar-gold`, 0,25 GiB por execução): depois de cada uma, 2022-01 com as mesmas 25.397 linhas, contagens e textos, e somas iguais (tolerância de 1e-9); os outros 11 meses com a mesma `impressao_exata`; total de 316.087 linhas e 39.656.098 corridas, sem chave repetida.
 
-Respostas no gold do ano inteiro:
+Respostas no gold do ano inteiro (Q2, Q3 e Q6 rodadas antes da reconstrução; não usam a regra):
 
 | Consulta | Resposta |
 |---|---|
 | Q2 (15/01/2022) | 88.704 corridas; soma de `total_amount` = 1.608.275,65; média de `trip_distance` = 8,8324 |
-| Q4 | 1.479.901 inválidas (3,73%); falhas: distância 574.059, valor 262.015, ordem 32.035, duração 346, origem 564.258, destino 431.714 |
+| Q4 | 1.657.120 inválidas (4,18%); falhas: distância 574.059, valor 262.015, ordem 32.035, duração 593.414, origem 564.258, destino 431.714 |
 | Q6 | Upper East Side North 1.695.273; Upper East Side South 1.613.062; Midtown Center 1.447.852; Murray Hill 1.167.949; Times Sq/Theatre District 1.167.077 (todas em Manhattan) |
 
 Q3:
