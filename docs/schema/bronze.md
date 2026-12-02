@@ -82,7 +82,7 @@ ORDER BY inicio DESC
 5. refazer a partição do mês na silver e contar. O mês falha se `linhas_silver ≠ linhas_bronze`;
 6. gravar 1 linha em `log_execucoes`, também em falha e em mês indisponível.
 
-**No fim:** trocar no gold (`agg_corridas_dia`) só os meses que deram certo e estão no período do gold. Com `--gold-completo`, reconstruir a tabela inteira. Ver [`gold_agg_corridas_dia.md`](gold_agg_corridas_dia.md#como-montar).
+**No fim:** trocar no gold (`agg_corridas_dia`) só os meses que deram certo e estão no período do gold. Com `--gold-completo`, reconstruir a tabela inteira. Se o gold mudou, refazer as tabelas de consumo. Ver [`gold_agg_corridas_dia.md`](gold_agg_corridas_dia.md#como-montar).
 
 **Teto de custo:** toda consulta leva `maximum_bytes_billed`. Acima dele, o BigQuery recusa a consulta sem cobrar:
 
@@ -95,14 +95,14 @@ ORDER BY inicio DESC
 **A execução sai com código 1 quando:**
 - algum mês falha;
 - o log não é gravado;
-- o gold falha.
+- o gold ou o consumo falha.
 
 | Opção | Efeito |
 |---|---|
 | `--skip-bigquery` | só TLC → GCS |
 | `--skip-transform` | bronze e catálogo, sem silver nem gold |
 | `--gold-completo` | no fim, reconstrói o gold inteiro em vez de trocar só os meses carregados (1ª montagem, ou mudança de regra ou de período). Não combina com os `--skip-*` |
-| `--skip-gold` | tudo, menos o gold (usado no backfill, para estimar o gold com `--dry_run` antes de montar) |
+| `--skip-gold` | tudo, menos o gold e o consumo (usado no backfill, para estimar o gold com `--dry_run` antes de montar) |
 | `--dry-run` | só lista as etapas, sem rede nem GCP |
 
 ```bash

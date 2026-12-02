@@ -93,7 +93,7 @@ Refazer o gold de meses que já estão na silver, sem baixar nada (ex.: o gold f
 
 ```bash
 python -m ingestion.gold_sql --mes 2022-01 | bq query --use_legacy_sql=false --location=us-central1 --dry_run
-python -m ingestion.bigquery_load --atualizar-gold 2022-01
+python -m ingestion.bigquery_load --atualizar-gold 2022-01   # e, em seguida, o consumo
 ```
 
 Reconstrução completa pelo SQL:
@@ -137,6 +137,32 @@ export GCP_PROJECT_ID=lab-da-academy BQ_DATASET_GOLD=diego_gold
 python -m ingestion.sql transformations/queries/q3_por_pagamento.sql | bq query --use_legacy_sql=false --location=us-central1
 ```
 
+## Tabelas de consumo
+
+Uma tabela por consulta obrigatória, para o Looker Studio ler a resposta pronta. Os SQL ficam em [`transformations/gold/consumo/`](../../transformations/gold/consumo/):
+
+| Tabela em `diego_gold` | Linhas | Colunas além das da consulta |
+|---|---|---|
+| `agg_q2_um_dia` | 1 | `dia` |
+| `agg_q3_por_pagamento` | uma por `payment_type` | `posicao` |
+| `agg_q4_corridas_invalidas` | 1 | – |
+| `agg_q6_destinos` | 5 | `posicao` |
+
+- **Só leem o gold** (`agg_corridas_dia`), uns 60 MB no total. A silver não é lida.
+- **Mesma consulta:** o texto de `transformations/queries/qN_*.sql` está dentro de cada tabela, e os testes conferem que é igual.
+- **`posicao`:** uma tabela não guarda a ordem das linhas. No Looker, ordenar por `posicao`.
+- **Quando são refeitas:** no fim do `main`, logo depois do gold e só se ele mudou. Com `--skip-gold`, nem o gold nem o consumo mudam. Se o gold falhar, o consumo fica como estava.
+- **`CREATE OR REPLACE`:** rodar de novo não duplica, e as tabelas nascem sem expiração.
+- **Gold parcial** (`--gold-mes`): a montagem do consumo se recusa a rodar.
+
+Refazer só o consumo:
+
+```bash
+python -m ingestion.sql transformations/gold/consumo/agg_q3_por_pagamento.sql \
+  | bq query --use_legacy_sql=false --location=us-central1 --dry_run
+python -m ingestion.bigquery_load --atualizar-consumo
+```
+
 ## Testes
 
 **Locais** (`tests/test_gold.py` e `tests/test_parametros_gold.py`, sem GCP). Conferem que:
@@ -147,7 +173,8 @@ python -m ingestion.sql transformations/queries/q3_por_pagamento.sql | bq query 
 - as seis condições da Q4 na silver têm exatamente o mesmo texto das do gold;
 - os parâmetros recusam tipo errado, faixa invertida e chave faltando;
 - o SQL incremental apaga e insere os mesmos meses, numa transação, só no gold, e o `SELECT` é o da reconstrução completa (`tests/test_gold_sql.py`);
-- a carga incremental recusa tabela ausente, com outro schema ou com outros parâmetros (`tests/test_bigquery_load.py`), e o `main` só troca os meses que deram certo (`tests/test_main.py`).
+- a carga incremental recusa tabela ausente, com outro schema ou com outros parâmetros (`tests/test_bigquery_load.py`), e o `main` só troca os meses que deram certo (`tests/test_main.py`);
+- cada tabela de consumo escreve só nela mesma, lê só o gold e responde com a consulta obrigatória sem mudança (`tests/test_consumo.py`).
 
 **Comparação no BigQuery** (`tests/test_gold_bigquery.py`). Roda cada consulta no gold e a sua referência na silver, e compara linha a linha:
 - inteiros e textos têm de ser iguais;
