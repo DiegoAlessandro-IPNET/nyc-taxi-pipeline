@@ -135,7 +135,7 @@ Também confere que:
 Como rodar:
 - **Fora da suíte padrão:** só roda com `RODAR_TESTES_BIGQUERY=1`.
 - **Pré-requisitos:** ADC, `roles/bigquery.jobUser`, as variáveis de ambiente da ingestão, a silver carregada e o gold montado.
-- **Custo:** o teste só lê dados, uns 7 GB da silver (cerca de US$ 0,04). Cada consulta tem limite de 5 GB cobrados (`maximum_bytes_billed`); acima disso, o BigQuery recusa a consulta sem cobrar.
+- **Custo:** o teste só lê dados, 5,4 GiB da silver (cerca de US$ 0,03) no período inteiro, ou uns 0,4 GiB com `GOLD_MES`. Cada consulta tem limite de 5 GB cobrados (`maximum_bytes_billed`); acima disso, o BigQuery recusa a consulta sem cobrar.
 
 ```bash
 export GCP_PROJECT_ID=lab-da-academy GCS_BUCKET=diego-nyc-taxi BQ_LOCATION=us-central1 \
@@ -143,8 +143,28 @@ export GCP_PROJECT_ID=lab-da-academy GCS_BUCKET=diego-nyc-taxi BQ_LOCATION=us-ce
 RODAR_TESTES_BIGQUERY=1 pytest -m bigquery -v
 ```
 
-## Tamanho estimado
+## Tamanho e resultados (montado em 02/12/2026)
 
 - **Silver lida pelo gold:** 2022-01..2022-12, 39.656.098 corridas.
-- **Gold:** algumas centenas de milhares de linhas, uns 365 dias × poucos códigos de pagamento × até 265 zonas, com muitas combinações vazias. São dezenas de MB.
-- **Montagem:** lê uns 4 GB da silver (7 colunas numéricas, `mes_referencia` e as 2 de zona), cerca de US$ 0,02.
+- **Gold:** 315.382 linhas, 44 MiB, sem expiração, cluster em `dia`. `SUM(corridas)` = 39.656.098, igual à silver. 561 corridas têm `dia` fora de 2022.
+- **Montagem:** lê 3,44 GiB da silver (10 das 30 colunas), cerca de US$ 0,02.
+- **Teste gold × silver:** passou com o gold só de 2022-01 (6 de 6). O teste do ano inteiro lê 5,4 GiB da silver e ainda não foi rodado.
+
+Respostas no gold do ano inteiro:
+
+| Consulta | Resposta |
+|---|---|
+| Q2 (15/01/2022) | 88.704 corridas; soma de `total_amount` = 1.608.275,65; média de `trip_distance` = 8,8324 |
+| Q4 | 1.479.901 inválidas (3,73%); falhas: distância 574.059, valor 262.015, ordem 32.035, duração 346, origem 564.258, destino 431.714 |
+| Q6 | Upper East Side North 1.695.273; Upper East Side South 1.613.062; Midtown Center 1.447.852; Murray Hill 1.167.949; Times Sq/Theatre District 1.167.077 (todas em Manhattan) |
+
+Q3:
+
+| `payment_type` | Corridas | Soma de `total_amount` (USD) | Ticket médio (USD) |
+|---|---|---|---|
+| 1 | 30.085.763 | 677.125.686,77 | 22,5065 |
+| 2 | 7.763.339 | 141.426.026,94 | 18,2172 |
+| 0 | 1.368.303 | 39.130.430,86 | 28,5978 |
+| 4 | 244.364 | -234.453,57 | -0,9594 |
+| 3 | 194.323 | 1.950.191,54 | 10,0358 |
+| 5 | 6 | 62,65 | 10,4417 |

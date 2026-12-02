@@ -6,11 +6,11 @@ Roda no BigQuery de verdade, por isso fica fora da suíte padrão. Precisa de:
   - a silver carregada no período da entrega e o gold montado
     (transformations/gold/agg_corridas_dia.sql).
 
-Só leitura: lê uns 7 GB da silver (cerca de US$ 0,04) e quase nada do gold.
+Só leitura: lê 5,4 GiB da silver (cerca de US$ 0,03) e quase nada do gold.
 
     RODAR_TESTES_BIGQUERY=1 pytest -m bigquery
 
-Com GOLD_MES=AAAA-MM, compara só esse mês (uns 0,5 GB da silver). O gold tem de ter sido
+Com GOLD_MES=AAAA-MM, compara só esse mês (uns 0,4 GiB da silver). O gold tem de ter sido
 montado com o mesmo mês (python -m ingestion.sql --gold-mes AAAA-MM ...):
 
     GOLD_MES=2022-01 RODAR_TESTES_BIGQUERY=1 pytest -m bigquery
@@ -49,7 +49,7 @@ pytestmark = [
     pytest.mark.bigquery,
     pytest.mark.skipif(
         os.environ.get("RODAR_TESTES_BIGQUERY") != "1",
-        reason="consulta o BigQuery (lê ~7 GB): defina RODAR_TESTES_BIGQUERY=1",
+        reason="consulta o BigQuery (lê ~5,4 GiB): defina RODAR_TESTES_BIGQUERY=1",
     ),
 ]
 
