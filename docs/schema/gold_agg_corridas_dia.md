@@ -13,10 +13,11 @@ O gold lê da silver só os meses do período da entrega: **2022-01 a 2022-12**,
 
 ## Grão e colunas
 
-Uma linha por **dia do embarque × `payment_type` × `do_location_id`**. O gold **não descarta corridas**: Q2, Q3 e Q6 usam todas as corridas, e a regra de corrida válida só serve para contar as inválidas (Q4).
+Uma linha por **mês do arquivo (`mes_referencia`) × dia do embarque × `payment_type` × `do_location_id`**. O mês está no grão para a carga incremental: o arquivo de um mês traz algumas corridas de dias de outros meses, e só o `dia` não diz de que arquivo elas vieram. O gold **não descarta corridas**: Q2, Q3 e Q6 usam todas as corridas, e a regra de corrida válida só serve para contar as inválidas (Q4).
 
 | Coluna | Tipo | Conteúdo |
 |---|---|---|
+| `mes_referencia` | DATE | Mês do arquivo (1º dia), como na silver. Chave da carga incremental. |
 | `dia` | DATE | `DATE(pickup_datetime)`. Cluster. |
 | `payment_type` | INT64 | Código da forma de pagamento. `NULL` forma um grupo próprio. |
 | `do_location_id` | INT64 | Zona TLC de desembarque. |
@@ -71,11 +72,27 @@ A regra ainda não foi validada com o time. Uma corrida é **válida** se cumpre
 
 ## Como montar
 
-É preciso ter `roles/bigquery.jobUser` e a silver carregada. A montagem é uma **reconstrução completa e atômica** (`CREATE OR REPLACE TABLE`):
-- **Rodar de novo não duplica.**
-- **Por que não reprocessar só um mês:** o arquivo de um mês traz corridas de outros dias, o que não combina com o grão por dia.
-- **Sem expiração:** a tabela nasce com `expiration_timestamp = NULL`.
-- **Sem partição:** a tabela é pequena, com algumas centenas de milhares de linhas (dezenas de MB). Por isso, também não sofre com a expiração de partições.
+É preciso ter `roles/bigquery.jobUser` e a silver carregada. Há duas formas, e rodar qualquer uma de novo **não duplica**:
+
+| Forma | Quando | O que faz | Leitura da silver |
+|---|---|---|---|
+| **Incremental** (padrão do `main`) | carga normal | `DELETE` + `INSERT` só dos meses carregados, numa transação | uns 0,2 GiB por mês de 2022 |
+| **Completa** (`--gold-completo`) | 1ª montagem, mudança de regra, período ou schema | `CREATE OR REPLACE TABLE`, atômico | 3,44 GiB |
+
+- **Uma fonte só:** o SQL incremental é gerado por [`ingestion/gold_sql.py`](../../ingestion/gold_sql.py) a partir do `SELECT` de `agg_corridas_dia.sql`. Só o filtro de meses muda (os testes conferem).
+- **Meses que entram:** os que terminaram com `SUCESSO` na execução e estão no período do gold. Um mês fora do período (demonstração) não entra. Um mês com `FALHA` mantém no gold a versão anterior.
+- **Conferência antes do incremental:** a carga lê os metadados da tabela (sem custo) e recusa se ela não existe, se tem outro schema ou se o label `parametros` é diferente. O label é um resumo do período e da regra. Assim não ficam na mesma tabela meses contados com regras diferentes. A mensagem pede `--gold-completo`; a carga nunca cai sozinha na reconstrução completa, que é cara.
+- **Sem expiração:** a tabela nasce com `expiration_timestamp = NULL`, e o incremental não a recria.
+- **Sem partição:** a tabela é pequena, com algumas centenas de milhares de linhas (dezenas de MB). Por isso, também não sofre com a expiração de partições. O `DELETE` de um mês lê a tabela toda, o que custa dezenas de MB.
+
+Refazer o gold de meses que já estão na silver, sem baixar nada (ex.: o gold falhou no fim da carga):
+
+```bash
+python -m ingestion.gold_sql --mes 2022-01 | bq query --use_legacy_sql=false --location=us-central1 --dry_run
+python -m ingestion.bigquery_load --atualizar-gold 2022-01
+```
+
+Reconstrução completa pelo SQL:
 
 ```bash
 export GCP_PROJECT_ID=lab-da-academy BQ_DATASET_SILVER=diego_silver BQ_DATASET_GOLD=diego_gold
@@ -86,7 +103,7 @@ python -m ingestion.sql transformations/gold/agg_corridas_dia.sql \
 bq show --format=prettyjson lab-da-academy:diego_gold.agg_corridas_dia | grep -iE 'expiration|clustering' -A2
 ```
 
-**Conferência com um mês só, antes do período inteiro.** Serve para gastar pouco da cota diária de consulta: `--gold-mes` reduz o período a um mês, e `GOLD_MES` faz o mesmo no teste de comparação. A tabela fica parcial até a montagem completa substituí-la.
+**Conferência com um mês só, antes do período inteiro.** Serve para gastar pouco da cota diária de consulta: `--gold-mes` reduz o período a um mês, e `GOLD_MES` faz o mesmo no teste de comparação. A tabela fica parcial até a montagem completa substituí-la, e o incremental se recusa a usá-la.
 
 ```bash
 python -m ingestion.sql transformations/gold/agg_corridas_dia.sql --gold-mes 2022-01 \
@@ -94,7 +111,9 @@ python -m ingestion.sql transformations/gold/agg_corridas_dia.sql --gold-mes 202
 GOLD_MES=2022-01 RODAR_TESTES_BIGQUERY=1 pytest -m bigquery -v   # exige as variáveis de ambiente de "Testes"
 ```
 
-No pipeline, o `ingestion/main.py` reconstrói o gold uma vez no fim da execução, se algum mês deu certo. Para pular, use `--skip-gold`; o backfill usa essa opção para rodar o `--dry_run` acima com a silver completa antes de montar o gold.
+No pipeline, o `ingestion/main.py` atualiza o gold uma vez no fim da execução, se algum mês deu certo. Para pular, use `--skip-gold`; o backfill usa essa opção para rodar o `--dry_run` acima com a silver completa antes de montar o gold.
+
+**Conferir uma carga incremental:** [`transformations/validacao/gold_por_mes.sql`](../../transformations/validacao/gold_por_mes.sql) dá linhas, somas e uma impressão digital de cada mês. Rodar antes e depois: o mês refeito tem de ter os mesmos números, e os outros, a mesma `impressao_exata`.
 
 ## Consultas
 
@@ -122,7 +141,9 @@ python -m ingestion.sql transformations/queries/q3_por_pagamento.sql | bq query 
 - cada consulta lê só o gold, e cada referência lê só a silver, com o mesmo filtro de período;
 - cada consulta e sua referência devolvem as mesmas colunas;
 - as seis condições da Q4 na silver têm exatamente o mesmo texto das do gold;
-- os parâmetros recusam tipo errado, faixa invertida e chave faltando.
+- os parâmetros recusam tipo errado, faixa invertida e chave faltando;
+- o SQL incremental apaga e insere os mesmos meses, numa transação, só no gold, e o `SELECT` é o da reconstrução completa (`tests/test_gold_sql.py`);
+- a carga incremental recusa tabela ausente, com outro schema ou com outros parâmetros (`tests/test_bigquery_load.py`), e o `main` só troca os meses que deram certo (`tests/test_main.py`).
 
 **Comparação no BigQuery** (`tests/test_gold_bigquery.py`). Roda cada consulta no gold e a sua referência na silver, e compara linha a linha:
 - inteiros e textos têm de ser iguais;
