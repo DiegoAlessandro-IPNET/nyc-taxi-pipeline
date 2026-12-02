@@ -1,4 +1,5 @@
--- Gold: corridas agregadas por dia do embarque × forma de pagamento × zona de destino.
+-- Gold: corridas agregadas por mês do arquivo × dia do embarque × forma de pagamento ×
+-- zona de destino.
 --
 -- Base das consultas do dashboard (transformations/queries/). Documentação:
 -- docs/schema/gold_agg_corridas_dia.md.
@@ -13,14 +14,19 @@
 --   que tiver. Valor NULL numa condição conta como falha.
 -- - Lê só os meses do período da entrega (mes_referencia), para que as respostas não
 --   mudem com meses de demonstração ou com cargas novas na silver.
--- - Reconstrução completa e atômica (CREATE OR REPLACE): o arquivo de um mês traz
---   corridas de outros dias, então não dá para reprocessar só um mês. Rodar de novo
+-- - Este arquivo é a reconstrução completa e atômica (CREATE OR REPLACE). Rodar de novo
 --   não duplica.
+-- - A carga incremental (ingestion/gold_sql.py) usa o mesmo SELECT: o que vem depois da
+--   linha "AS", com o filtro de período trocado pelos meses carregados. mes_referencia
+--   está no grão por isso: o arquivo de um mês traz corridas de dias de outros meses.
+-- - O label "parametros" identifica o período e a regra usados; a carga incremental se
+--   recusa a misturar meses montados com parâmetros diferentes.
 -- - A lista de colunas abaixo é posicional: tem de seguir a ordem do SELECT final
 --   (tests/test_gold.py confere).
 
 CREATE OR REPLACE TABLE `${project}.${gold}.agg_corridas_dia` (
   -- grão
+  mes_referencia      DATE    OPTIONS (description = 'Mês do arquivo da TLC (1º dia), como na silver. Chave da carga incremental.'),
   dia                 DATE    OPTIONS (description = 'Data do embarque: DATE(pickup_datetime). Pode cair fora do período em corridas com data errada.'),
   payment_type        INT64   OPTIONS (description = 'Código da forma de pagamento. NULL forma um grupo próprio.'),
   do_location_id      INT64   OPTIONS (description = 'Zona TLC de desembarque. Agrupar por ela, não pelo nome: o lookup repete nomes (ex.: Corona em 56 e 57).'),
@@ -45,13 +51,15 @@ CREATE OR REPLACE TABLE `${project}.${gold}.agg_corridas_dia` (
 )
 CLUSTER BY dia
 OPTIONS (
-  description = 'Corridas Yellow Taxi de ${gold_mes_inicio} a ${gold_mes_fim} (mes_referencia da silver), por dia do embarque, payment_type e zona de destino. Todas as corridas, com contagem das inválidas pela regra de corrida válida.',
-  expiration_timestamp = NULL
+  description = 'Corridas Yellow Taxi de ${gold_mes_inicio} a ${gold_mes_fim} (mes_referencia da silver), por mês do arquivo, dia do embarque, payment_type e zona de destino. Todas as corridas, com contagem das inválidas pela regra de corrida válida.',
+  expiration_timestamp = NULL,
+  labels = [('parametros', '${gold_parametros}')]
 )
 AS
 WITH
   corridas AS (
     SELECT
+      mes_referencia,
       DATE(pickup_datetime) AS dia,
       payment_type,
       do_location_id,
@@ -70,6 +78,7 @@ WITH
     WHERE mes_referencia BETWEEN DATE '${gold_mes_inicio}' AND DATE '${gold_mes_fim}'
   )
 SELECT
+  mes_referencia,
   dia,
   payment_type,
   do_location_id,
@@ -88,4 +97,4 @@ SELECT
   COUNTIF(falha_origem) AS falha_origem,
   COUNTIF(falha_destino) AS falha_destino
 FROM corridas
-GROUP BY dia, payment_type, do_location_id;
+GROUP BY mes_referencia, dia, payment_type, do_location_id;

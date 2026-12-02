@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import pytest
@@ -7,7 +8,9 @@ from ingestion.sql import renderizar
 
 
 def test_valores_padrao_da_entrega():
-    assert valores_sql() == {
+    valores = valores_sql()
+    del valores["gold_parametros"]
+    assert valores == {
         "gold_mes_inicio": "2022-01-01",
         "gold_mes_fim": "2022-12-01",
         "regra_distancia_minima": "0",
@@ -21,10 +24,18 @@ def test_valores_padrao_da_entrega():
 def test_valores_de_um_mes_so_mudam_o_periodo():
     valores = valores_sql_de_um_mes(date(2022, 3, 1))
     assert (valores["gold_mes_inicio"], valores["gold_mes_fim"]) == ("2022-03-01", "2022-03-01")
-    periodo = {"gold_mes_inicio", "gold_mes_fim"}
+    periodo = {"gold_mes_inicio", "gold_mes_fim", "gold_parametros"}
     assert {k: v for k, v in valores.items() if k not in periodo} == {
         k: v for k, v in valores_sql().items() if k not in periodo
     }
+
+
+def test_resumo_dos_parametros_muda_com_qualquer_um():
+    resumo = valores_sql()["gold_parametros"]
+    assert re.fullmatch(r"[0-9a-f]{12}", resumo)  # válido como label do BigQuery
+    assert valores_sql()["gold_parametros"] == resumo
+    assert valores_sql({**PARAMETROS_GOLD, "regra_valor_minimo": 1})["gold_parametros"] != resumo
+    assert valores_sql_de_um_mes(date(2022, 1, 1))["gold_parametros"] != resumo  # gold parcial não passa por completo
 
 
 def test_numero_decimal_vira_literal():

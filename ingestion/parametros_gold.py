@@ -20,6 +20,8 @@ Valor NULL numa condição conta como falha.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Mapping
 from datetime import date
@@ -71,9 +73,16 @@ def _validar(parametros: Mapping[str, Parametro]) -> None:
 
 
 def valores_sql(parametros: Mapping[str, Parametro] = PARAMETROS_GOLD) -> dict[str, str]:
-    """Texto de cada placeholder: datas em ISO (o SQL escreve DATE '...'), números como literais."""
+    """Texto de cada placeholder: datas em ISO (o SQL escreve DATE '...'), números como literais.
+
+    ${gold_parametros} é um resumo (hash) dos demais, gravado como label da tabela do gold.
+    """
     _validar(parametros)
-    return {chave: valor.isoformat() if isinstance(valor, date) else repr(valor) for chave, valor in parametros.items()}
+    valores = {
+        chave: valor.isoformat() if isinstance(valor, date) else repr(valor) for chave, valor in parametros.items()
+    }
+    resumo = hashlib.sha256(json.dumps(valores, sort_keys=True).encode()).hexdigest()[:12]
+    return {**valores, "gold_parametros": resumo}
 
 
 def valores_sql_de_um_mes(mes: date) -> dict[str, str]:
