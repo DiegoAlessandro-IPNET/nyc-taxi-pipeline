@@ -155,6 +155,8 @@ Uma tabela por consulta obrigatória, para o Looker Studio ler a resposta pronta
 - **`CREATE OR REPLACE`:** rodar de novo não duplica, e as tabelas nascem sem expiração.
 - **Gold parcial** (`--gold-mes`): a montagem do consumo se recusa a rodar.
 
+Montadas pela primeira vez em 02/12/2026, pela execução `diego-nyc-taxi-pipeline-6jg48` do Cloud Run Job (2022-01). As respostas são iguais às da seção [Tamanho e resultados](#tamanho-e-resultados-montado-em-02122026).
+
 Refazer só o consumo:
 
 ```bash

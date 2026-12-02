@@ -26,6 +26,10 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
 
 **Novas tentativas = 0:** cada etapa da ingestão já tenta de novo. Repetir o job inteiro não duplica dados, mas gasta cota de consulta e grava mais linhas no log.
 
+**Primeira execução (02/12/2026):** `execute 2022-01 2022-01` terminou com sucesso em 1 min 38 s, com a imagem do commit `0bd855d`, e gravou 1 linha `SUCESSO` em `log_execucoes`.
+
+**Para ler os logs**, o usuário precisa de `roles/logging.viewer` no projeto.
+
 **Pré-requisito local:** o usuário precisa de acesso ao Docker (`docker version` tem de mostrar o servidor).
 
 ## Comando para o owner
