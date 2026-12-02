@@ -122,7 +122,7 @@ As flags são avaliadas nesta ordem, e a primeira que valer é a gravada:
 - Isso dá cerca de **11 GB na silver**. O bronze deve ficar em torno de 6 GB.
 - O armazenamento ativo custa uns US$ 0,02/GB por mês, ou seja, uns US$ 0,35/mês pelos dois.
 - Uma leitura completa da silver custaria uns US$ 0,07. O gold lê só as colunas que usa.
-- **Demonstrações opcionais:** 2011-01 (13,5 milhões de linhas) e 2026-06 (3,8 milhões) somariam uns 5 GB na silver e 3 GB no bronze. O gold não as lê, porque fica restrito ao período da entrega.
+- **Demonstrações opcionais:** 2011-01 (13,5 milhões de linhas) e 2026-06 (3,8 milhões) somariam uns 5 GB na silver e 3 GB no bronze. Elas também entram no gold, e o filtro de período do dashboard (padrão 2022) as separa.
 - **Fora da entrega:** carregar tudo de 2011-01 a 2026-09 (1,52 bilhão de linhas) daria uns 400 GB na silver e 230 GB no bronze, uns US$ 12/mês de armazenamento e US$ 2,50 por leitura completa da silver.
 - **Atenção:** se o projeto estiver no modo sandbox (sem faturamento, limite de 10 GB), o backfill da entrega não cabe.
 

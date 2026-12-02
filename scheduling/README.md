@@ -2,7 +2,7 @@
 
 O Cloud Scheduler dispara o Cloud Run Job `diego-nyc-taxi-pipeline` uma vez por mês. Sem argumentos, o job processa o mês M-2, porque a TLC publica com cerca de 2 meses de atraso. Mês ainda não publicado termina como `INDISPONIVEL`, sem falha.
 
-O mês M-2 entra no bronze e na silver. O gold e as tabelas de consumo só mudam se o mês estiver no período do gold (2022), definido em [`ingestion/parametros_gold.py`](../ingestion/parametros_gold.py).
+O mês M-2 entra no bronze, na silver, no gold e nas tabelas de consumo. O dashboard abre em 2022, então o mês novo só aparece quando alguém escolhe o período dele.
 
 ## Imagem e job
 
