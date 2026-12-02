@@ -10,7 +10,7 @@ from google.cloud import bigquery
 
 from ingestion import bigquery_load as bl
 from ingestion.config import Config
-from ingestion.gold_sql import COLUNAS_GOLD
+from ingestion.gold_sql import COLUNAS_GOLD, TABELAS_CONSUMO
 from ingestion.log import ResultadoMes, Status
 from ingestion.parametros_gold import valores_sql, valores_sql_de_um_mes
 from ingestion.schema_catalog import Coluna, EntradaCatalogo, gravar_csv
@@ -215,11 +215,33 @@ def test_gold_completo_grava_o_label_que_o_incremental_confere():
     assert f"labels = [('parametros', '{valores_sql()['gold_parametros']}')]" in cliente.consultas[0][0]
 
 
+def test_atualizar_consumo_troca_as_quatro_tabelas_na_ordem():
+    cliente = ClienteFalso()
+    cliente.tabelas[GOLD] = _gold()
+    bl.atualizar_consumo(cliente, CONFIG)
+    assert len(cliente.consultas) == len(TABELAS_CONSUMO) == 4
+    for tabela, (sql, job_config, local) in zip(TABELAS_CONSUMO, cliente.consultas, strict=True):
+        assert f"CREATE OR REPLACE TABLE `p.go.{tabela}`" in sql
+        assert job_config.maximum_bytes_billed == bl.TETO_BYTES_PADRAO and local == "us-central1"
+
+
+def test_atualizar_consumo_recusa_gold_parcial():
+    cliente = ClienteFalso()
+    cliente.tabelas[GOLD] = _gold(labels={"parametros": valores_sql_de_um_mes(JAN)["gold_parametros"]})
+    with pytest.raises(bl.GoldIncompativel):
+        bl.atualizar_consumo(cliente, CONFIG)
+    assert cliente.consultas == []
+
+
 @pytest.mark.parametrize(
     ("argv", "codigo", "consultas"),
-    [(["--atualizar-gold", "2022-01"], 0, 1), (["--atualizar-gold", "2026-06"], 1, 0)],
+    [
+        (["--atualizar-gold", "2022-01"], 0, 1 + len(TABELAS_CONSUMO)),  # o consumo não fica defasado
+        (["--atualizar-gold", "2026-06"], 1, 0),
+        (["--atualizar-consumo"], 0, len(TABELAS_CONSUMO)),
+    ],
 )
-def test_cli_atualizar_gold(monkeypatch, argv, codigo, consultas):
+def test_cli_atualizar_gold_e_consumo(monkeypatch, argv, codigo, consultas):
     cliente = ClienteFalso()
     cliente.tabelas[GOLD] = _gold()
     monkeypatch.setattr(bl.Config, "do_ambiente", classmethod(lambda cls: CONFIG))

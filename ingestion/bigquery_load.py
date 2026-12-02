@@ -6,6 +6,7 @@ Cada etapa é idempotente:
   - silver: DELETE da partição do mês + INSERT, numa transação (SQL de silver_sql.py);
   - gold: DELETE + INSERT só dos meses carregados, numa transação (SQL de gold_sql.py),
     ou CREATE OR REPLACE da tabela inteira;
+  - consumo: CREATE OR REPLACE de cada tabela, lendo só o gold;
   - log: 1 linha nova por execução e mês (load job JSON com WRITE_APPEND, sem custo
     de consulta e sem buffer de streaming).
 Toda consulta leva um teto de bytes faturados (maximum_bytes_billed): acima dele, o
@@ -18,7 +19,9 @@ Semear o catálogo do BigQuery com o CSV do passo 0 (uma vez, antes da 1ª carga
 para que as versões (v1, v2...) sejam as mesmas do CSV e dos docs:
     python -m ingestion.bigquery_load --semear-catalogo
 Refazer só o gold de meses que já estão na silver (ex.: o gold falhou no fim da carga):
-    python -m ingestion.bigquery_load --atualizar-gold 2022-01 [2022-02 ...]
+    python -m ingestion.bigquery_load --atualizar-gold 2022-01 [2022-02 ...]   # e o consumo
+Refazer só as tabelas de consumo (lê só o gold):
+    python -m ingestion.bigquery_load --atualizar-consumo
 """
 
 from __future__ import annotations
@@ -39,7 +42,15 @@ from google.cloud import bigquery
 from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, uri_gcs
-from ingestion.gold_sql import COLUNAS_GOLD, NOME_GOLD, gerar_sql_incremental, separar_meses, sql_completo
+from ingestion.gold_sql import (
+    COLUNAS_GOLD,
+    NOME_GOLD,
+    TABELAS_CONSUMO,
+    gerar_sql_incremental,
+    separar_meses,
+    sql_completo,
+    sql_consumo,
+)
 from ingestion.log import ResultadoMes
 from ingestion.meses import formatar_mes, tabela_bronze
 from ingestion.parametros_gold import valores_sql as valores_parametros_gold
@@ -294,6 +305,17 @@ def atualizar_gold(cliente: bigquery.Client, config: Config, meses: Sequence[dat
     return dentro
 
 
+def atualizar_consumo(cliente: bigquery.Client, config: Config) -> None:
+    """CREATE OR REPLACE das tabelas de consumo, lendo só o gold (~60 MB no total).
+
+    Confere o gold antes: um gold parcial (--gold-mes) daria respostas parciais ao dashboard.
+    Cada tabela é trocada de uma vez; se uma falhar, as seguintes ficam como estavam.
+    """
+    conferir_gold(cliente, config)
+    for tabela in TABELAS_CONSUMO:
+        executar(cliente, config, sql_consumo(tabela), f"consumo {tabela}")
+
+
 # ---------------------------------------------------------------- log
 
 
@@ -334,7 +356,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     acao.add_argument(
         "--atualizar-gold", type=arg_mes, nargs="+", metavar="AAAA-MM",
-        help="refaz só estes meses do gold a partir da silver (DELETE + INSERT; pode rodar de novo)",
+        help="refaz só estes meses do gold a partir da silver (DELETE + INSERT; pode rodar de novo) e o consumo",
+    )
+    acao.add_argument(
+        "--atualizar-consumo", action="store_true", help="refaz as tabelas de consumo a partir do gold (CREATE OR REPLACE)"
     )
     parser.add_argument("--catalogo", type=Path, default=PASTA_CATALOGO / ARQUIVO_CSV, help="CSV do catálogo")
     args = parser.parse_args(argv)
@@ -347,6 +372,9 @@ def main(argv: list[str] | None = None) -> int:
             if not atualizados:
                 raise ValueError("nenhum dos meses está no período do gold")
             logger.info("gold atualizado: %s", ", ".join(map(formatar_mes, atualizados)))
+            atualizar_consumo(cliente, config)
+        elif args.atualizar_consumo:
+            atualizar_consumo(cliente, config)
         else:
             total = semear_catalogo(cliente, config, args.catalogo)
             logger.info("catálogo semeado: %d meses de %s", total, args.catalogo)

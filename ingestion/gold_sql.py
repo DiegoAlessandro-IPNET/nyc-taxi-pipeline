@@ -1,9 +1,12 @@
-"""Gera o SQL incremental do gold: troca só os meses carregados em agg_corridas_dia.
+"""SQL do gold: carga incremental de agg_corridas_dia e tabelas de consumo.
 
 Fonte única: transformations/gold/agg_corridas_dia.sql (a reconstrução completa). O
 incremental usa o mesmo SELECT, com o filtro de período trocado pela lista de meses:
   DELETE das linhas dos meses + INSERT a partir da silver, numa transação.
 Rodar de novo não duplica. Um mês fora do período do gold (parametros_gold.py) é recusado.
+
+As tabelas de consumo (transformations/gold/consumo/, uma por consulta obrigatória) são
+CREATE OR REPLACE que leem só agg_corridas_dia.
 
 Uso (imprime o SQL pronto, para conferir ou estimar os bytes):
     python -m ingestion.gold_sql --mes 2022-01 [--mes 2022-02]
@@ -28,6 +31,10 @@ SQL_GOLD = Path(__file__).resolve().parents[1] / "transformations/gold/agg_corri
 NOME_GOLD = "agg_corridas_dia"
 TABELA_GOLD = f"`${{project}}.${{gold}}.{NOME_GOLD}`"
 
+# Uma por arquivo de transformations/gold/consumo/, na ordem em que são montadas.
+PASTA_CONSUMO = SQL_GOLD.parent / "consumo"
+TABELAS_CONSUMO = ("agg_q2_um_dia", "agg_q3_por_pagamento", "agg_q4_corridas_invalidas", "agg_q6_destinos")
+
 # Na ordem do CREATE e do SELECT (tests/test_gold_sql.py confere).
 COLUNAS_GOLD = (
     "mes_referencia", "dia", "payment_type", "do_location_id", "do_borough", "do_zone",
@@ -47,6 +54,11 @@ class SqlGoldInesperado(ValueError):
 def sql_completo() -> str:
     """CREATE OR REPLACE da tabela inteira (com placeholders)."""
     return SQL_GOLD.read_text(encoding="utf-8")
+
+
+def sql_consumo(tabela: str) -> str:
+    """CREATE OR REPLACE de uma tabela de consumo (com placeholders)."""
+    return (PASTA_CONSUMO / f"{tabela}.sql").read_text(encoding="utf-8")
 
 
 def separar_meses(meses: Iterable[date]) -> tuple[list[date], list[date]]:

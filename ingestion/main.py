@@ -12,7 +12,8 @@ Para cada mês: baixa, valida o rodapé, grava no GCS, grava a linha do catálog
 (MERGE), carrega o bronze (WRITE_TRUNCATE), refaz a partição do mês na silver e
 grava 1 linha em bronze.log_execucoes (também em falha). No fim, troca no gold só os
 meses que deram certo e estão no período do gold (DELETE + INSERT); com --gold-completo,
-reconstrói a tabela inteira (1ª montagem, ou mudança de regra ou de período). O catálogo
+reconstrói a tabela inteira (1ª montagem, ou mudança de regra ou de período). Se o gold
+mudou, refaz em seguida as tabelas de consumo (Q2, Q3, Q4 e Q6), que leem só o gold. O catálogo
 do BigQuery precisa ter sido semeado antes (python -m ingestion.bigquery_load --semear-catalogo).
 
 Sai com código 1 se algum mês falhar, se o log não for gravado ou se o gold falhar
@@ -38,7 +39,7 @@ from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.download import baixar
 from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, enviar, uri_gcs
-from ingestion.gold_sql import separar_meses
+from ingestion.gold_sql import TABELAS_CONSUMO, separar_meses
 from ingestion.log import ResultadoMes, Status, agora
 from ingestion.meses import (
     URL_ZONAS,
@@ -168,7 +169,7 @@ def registrar_log(ctx: Contexto, resultado: ResultadoMes) -> bool:
 
 
 def atualizar_gold(ctx: Contexto, resultados: list[ResultadoMes], completo: bool) -> bool:
-    """Gold no fim da execução, se algum mês deu certo; False se falhar.
+    """Gold e, se ele mudou, tabelas de consumo, no fim da execução; False se algo falhar.
 
     Um mês com FALHA não é trocado: o gold continua com a versão anterior dele.
     """
@@ -178,13 +179,14 @@ def atualizar_gold(ctx: Contexto, resultados: list[ResultadoMes], completo: bool
     try:
         if completo:
             bq.reconstruir_gold(ctx.cliente_bq, ctx.config)
-        else:
-            bq.atualizar_gold(ctx.cliente_bq, ctx.config, carregados)
+        elif not bq.atualizar_gold(ctx.cliente_bq, ctx.config, carregados):
+            return True  # nenhum mês no período: o gold não mudou, nem o consumo
+        bq.atualizar_consumo(ctx.cliente_bq, ctx.config)
         return True
     except bq.GoldIncompativel as erro:
         logger.error("gold não atualizado: %s", erro)
     except Exception:
-        logger.exception("falha ao atualizar o gold")
+        logger.exception("falha ao atualizar o gold ou as tabelas de consumo")
     return False
 
 
@@ -204,6 +206,8 @@ def descrever_plano(meses: list[date], config: Config, args: argparse.Namespace)
         if args.gold_completo:
             como = "CREATE OR REPLACE da tabela inteira"
         logger.info("[dry-run] no fim: %s.%s.agg_corridas_dia (%s)", config.projeto, config.dataset_gold, como)
+        if dentro or args.gold_completo:
+            logger.info("[dry-run] depois: consumo (CREATE OR REPLACE): %s", ", ".join(TABELAS_CONSUMO))
 
 
 def _monta_gold(args: argparse.Namespace) -> bool:
@@ -224,7 +228,7 @@ def _parse_args(argv: list[str] | None, hoje: date) -> tuple[argparse.Namespace,
     parser.add_argument(
         "--skip-transform", action="store_true", help="carrega bronze e catálogo, sem silver nem gold"
     )
-    parser.add_argument("--skip-gold", action="store_true", help="não atualiza o gold no fim")
+    parser.add_argument("--skip-gold", action="store_true", help="não atualiza o gold nem o consumo no fim")
     parser.add_argument(
         "--gold-completo", action="store_true",
         help="reconstrói o gold inteiro no fim, em vez de trocar só os meses carregados",

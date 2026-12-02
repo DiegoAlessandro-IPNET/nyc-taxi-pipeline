@@ -197,8 +197,10 @@ def bq_falso(monkeypatch):
             raise RuntimeError("gold falhou")
         if "gold incompatível" in estado["falhar"]:
             raise m.bq.GoldIncompativel("reconstrua com --gold-completo")
+        return m.separar_meses(meses)[0]  # como a função real: só os meses do período
 
     monkeypatch.setattr(m.bq, "atualizar_gold", atualizar_gold)
+    monkeypatch.setattr(m.bq, "atualizar_consumo", etapa("consumo"))
 
     def gravar_log(cliente, config, resultado):
         if "log" in estado["falhar"]:
@@ -252,12 +254,61 @@ def test_gold_incremental_por_padrao_so_com_os_meses_que_deram_certo(ambiente, f
     }
     assert m.main(["--start", "2022-01", "--end", "2022-04"]) == 1  # 2022-03 falhou
     assert _golds(bq_falso["chamadas"]) == [("gold", "2022-01", "2022-04")]
-    assert _nomes(bq_falso["chamadas"])[-1] == "gold"  # uma vez, no fim
+    assert _nomes(bq_falso["chamadas"])[-2:] == ["gold", "consumo"]  # uma vez, no fim
 
 
 def test_gold_completo_reconstroi_tudo_uma_vez(ambiente, falsos, bq_falso):
     assert m.main(["--start", "2022-01", "--end", "2022-02", "--gold-completo"]) == 0
     assert _golds(bq_falso["chamadas"]) == [("gold completo",)]
+
+
+@pytest.mark.parametrize(
+    ("argv", "gold"),
+    [([], ("gold", "2022-01", "2022-02")), (["--gold-completo"], ("gold completo",))],
+)
+def test_consumo_uma_vez_depois_do_gold(ambiente, falsos, bq_falso, argv, gold):
+    assert m.main(["--start", "2022-01", "--end", "2022-02", *argv]) == 0
+    assert bq_falso["chamadas"][-2:] == [gold, ("consumo",)]
+    assert _nomes(bq_falso["chamadas"]).count("consumo") == 1
+
+
+@pytest.mark.parametrize(
+    ("argv", "falhar"),
+    [
+        (["--skip-gold"], set()),
+        (["--skip-transform"], set()),
+        ([], {"gold"}),
+        ([], {"gold incompatível"}),
+        (["--gold-completo"], {"gold completo"}),
+        ([], {"bronze"}),  # nenhum mês carregado
+    ],
+)
+def test_consumo_nao_roda_sem_gold_novo(ambiente, falsos, bq_falso, argv, falhar):
+    bq_falso["falhar"] = falhar
+    assert m.main(["--start", "2022-01", "--end", "2022-01", *argv]) == (1 if falhar else 0)
+    assert "consumo" not in _nomes(bq_falso["chamadas"])
+
+
+def test_consumo_nao_roda_se_o_mes_esta_fora_do_periodo_do_gold(ambiente, falsos, bq_falso):
+    assert m.main(["--start", "2026-06", "--end", "2026-06"]) == 0
+    assert "consumo" not in _nomes(bq_falso["chamadas"])
+
+
+def test_falha_no_consumo_sai_com_erro(ambiente, falsos, bq_falso):
+    bq_falso["falhar"] = {"consumo"}
+    assert m.main(["--start", "2022-01", "--end", "2022-01"]) == 1
+    assert [r.status for r in bq_falso["logs"]] == [Status.SUCESSO]
+
+
+@pytest.mark.parametrize(
+    ("argv", "listado"),
+    [(["--start", "2022-01", "--end", "2022-01"], True), (["--start", "2022-01", "--end", "2022-01", "--skip-gold"], False),
+     (["--start", "2026-06", "--end", "2026-06"], False)],
+)
+def test_dry_run_lista_o_consumo(ambiente, falsos, caplog, argv, listado):
+    caplog.set_level("INFO", logger="ingestion")
+    assert m.main([*argv, "--dry-run"]) == 0
+    assert ("agg_q2_um_dia, agg_q3_por_pagamento" in caplog.text) is listado
 
 
 def test_gold_incompativel_sai_com_erro_sem_reconstruir(ambiente, falsos, bq_falso, caplog):
