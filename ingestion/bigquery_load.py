@@ -4,7 +4,8 @@ Cada etapa é idempotente:
   - zonas e bronze: load job com WRITE_TRUNCATE (rodar de novo substitui a tabela);
   - catálogo: MERGE por mes_referencia;
   - silver: DELETE da partição do mês + INSERT, numa transação (SQL de silver_sql.py);
-  - gold: CREATE OR REPLACE da tabela inteira;
+  - gold: DELETE + INSERT só dos meses carregados, numa transação (SQL de gold_sql.py),
+    ou CREATE OR REPLACE da tabela inteira;
   - log: 1 linha nova por execução e mês (load job JSON com WRITE_APPEND, sem custo
     de consulta e sem buffer de streaming).
 Toda consulta leva um teto de bytes faturados (maximum_bytes_billed): acima dele, o
@@ -16,6 +17,8 @@ expiração é removida logo depois da carga, e o mês falha se ela continuar l�
 Semear o catálogo do BigQuery com o CSV do passo 0 (uma vez, antes da 1ª carga),
 para que as versões (v1, v2...) sejam as mesmas do CSV e dos docs:
     python -m ingestion.bigquery_load --semear-catalogo
+Refazer só o gold de meses que já estão na silver (ex.: o gold falhou no fim da carga):
+    python -m ingestion.bigquery_load --atualizar-gold 2022-01 [2022-02 ...]
 """
 
 from __future__ import annotations
@@ -30,26 +33,26 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
-from ingestion.cli import configurar_logging
+from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, uri_gcs
+from ingestion.gold_sql import COLUNAS_GOLD, NOME_GOLD, gerar_sql_incremental, separar_meses, sql_completo
 from ingestion.log import ResultadoMes
 from ingestion.meses import formatar_mes, tabela_bronze
+from ingestion.parametros_gold import valores_sql as valores_parametros_gold
 from ingestion.schema_catalog import ARQUIVO_CSV, PASTA_CATALOGO, EntradaCatalogo, carregar_csv
 from ingestion.silver_sql import gerar_sql_contagem
 from ingestion.sql import renderizar
 
 logger = logging.getLogger(__name__)
 
-RAIZ = Path(__file__).resolve().parents[1]
-SQL_GOLD = RAIZ / "transformations/gold/agg_corridas_dia.sql"
-
 GB = 1024**3
 TETO_BYTES_PADRAO = 1 * GB
 TETO_BYTES_SILVER = 5 * GB  # um mês de 2022 lê ~0,4 GB do bronze; 2011-01, ~2 GB
-TETO_BYTES_GOLD = 10 * GB  # 2022 inteiro: ~4 GB
+TETO_BYTES_GOLD = 10 * GB  # 2022 inteiro: ~3,7 GB; um mês: ~0,3 GB
 
 TABELA_ZONAS = "taxi_zone_lookup"
 TABELA_CATALOGO = "catalogo_schemas"
@@ -62,6 +65,10 @@ class ExpiracaoNaTabela(RuntimeError):
 
 class CatalogoInconsistente(ValueError):
     """Um hash com duas versões, ou uma versão com dois hashes."""
+
+
+class GoldIncompativel(RuntimeError):
+    """O gold não existe, tem outro schema ou foi montado com outro período ou outra regra."""
 
 
 def nome_tabela(config: Config, dataset: str, tabela: str) -> str:
@@ -245,7 +252,46 @@ def contar_silver(cliente: bigquery.Client, config: Config, mes: date) -> tuple[
 
 def reconstruir_gold(cliente: bigquery.Client, config: Config) -> None:
     """CREATE OR REPLACE de gold.agg_corridas_dia (período e regra de ingestion/parametros_gold.py)."""
-    executar(cliente, config, SQL_GOLD.read_text(encoding="utf-8"), "gold agg_corridas_dia", teto_bytes=TETO_BYTES_GOLD)
+    executar(cliente, config, sql_completo(), "gold completo", teto_bytes=TETO_BYTES_GOLD)
+
+
+def conferir_gold(cliente: bigquery.Client, config: Config) -> None:
+    """Recusa a carga incremental num gold com que ela não combina (lê só metadados, sem custo).
+
+    Trocar um mês num gold montado com outra regra, outro período ou outro schema deixaria
+    meses com contas diferentes na mesma tabela.
+    """
+    destino = nome_tabela(config, config.dataset_gold, NOME_GOLD)
+    refazer = "reconstrua com --gold-completo"
+    try:
+        tabela = cliente.get_table(destino)
+    except NotFound as erro:
+        raise GoldIncompativel(f"{destino} não existe: {refazer}") from erro
+    colunas = tuple(campo.name for campo in tabela.schema)
+    if colunas != COLUNAS_GOLD:
+        diferentes = sorted(set(colunas) ^ set(COLUNAS_GOLD)) or "ordem diferente"
+        raise GoldIncompativel(f"{destino} tem outro schema ({diferentes}): {refazer}")
+    gravado, esperado = tabela.labels.get("parametros"), valores_parametros_gold()["gold_parametros"]
+    if gravado != esperado:
+        raise GoldIncompativel(
+            f"{destino} foi montada com outro período ou outra regra (parametros={gravado}, esperado={esperado}): {refazer}"
+        )
+
+
+def atualizar_gold(cliente: bigquery.Client, config: Config, meses: Sequence[date]) -> list[date]:
+    """Troca no gold só os meses dados (DELETE + INSERT, numa transação); devolve os atualizados.
+
+    Meses fora do período do gold (ex.: demonstrações de drift) são pulados, com aviso no log.
+    """
+    dentro, fora = separar_meses(meses)
+    if fora:
+        logger.info("gold: fora do período, não entram: %s", ", ".join(map(formatar_mes, fora)))
+    if not dentro:
+        return []
+    conferir_gold(cliente, config)
+    rotulo = f"gold {', '.join(map(formatar_mes, dentro))}"
+    executar(cliente, config, gerar_sql_incremental(dentro), rotulo, teto_bytes=TETO_BYTES_GOLD)
+    return dentro
 
 
 # ---------------------------------------------------------------- log
@@ -281,9 +327,14 @@ def gravar_log(cliente: bigquery.Client, config: Config, resultado: ResultadoMes
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m ingestion.bigquery_load", description=__doc__.split("\n")[0])
-    parser.add_argument(
-        "--semear-catalogo", action="store_true", required=True,
+    acao = parser.add_mutually_exclusive_group(required=True)
+    acao.add_argument(
+        "--semear-catalogo", action="store_true",
         help="grava no BigQuery as entradas do CSV do catálogo (MERGE; pode rodar de novo)",
+    )
+    acao.add_argument(
+        "--atualizar-gold", type=arg_mes, nargs="+", metavar="AAAA-MM",
+        help="refaz só estes meses do gold a partir da silver (DELETE + INSERT; pode rodar de novo)",
     )
     parser.add_argument("--catalogo", type=Path, default=PASTA_CATALOGO / ARQUIVO_CSV, help="CSV do catálogo")
     args = parser.parse_args(argv)
@@ -291,11 +342,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = Config.do_ambiente()
         cliente = bigquery.Client(project=config.projeto, location=config.localizacao)
-        total = semear_catalogo(cliente, config, args.catalogo)
-    except (ConfiguracaoInvalida, CatalogoInconsistente, ValueError) as erro:
+        if args.atualizar_gold:
+            atualizados = atualizar_gold(cliente, config, args.atualizar_gold)
+            if not atualizados:
+                raise ValueError("nenhum dos meses está no período do gold")
+            logger.info("gold atualizado: %s", ", ".join(map(formatar_mes, atualizados)))
+        else:
+            total = semear_catalogo(cliente, config, args.catalogo)
+            logger.info("catálogo semeado: %d meses de %s", total, args.catalogo)
+    except (ConfiguracaoInvalida, CatalogoInconsistente, GoldIncompativel, ValueError) as erro:
         logger.error("%s", erro)
         return 1
-    logger.info("catálogo semeado: %d meses de %s", total, args.catalogo)
     return 0
 
 

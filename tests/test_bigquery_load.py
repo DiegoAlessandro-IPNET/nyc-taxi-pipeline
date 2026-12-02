@@ -5,11 +5,14 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
 from ingestion import bigquery_load as bl
 from ingestion.config import Config
+from ingestion.gold_sql import COLUNAS_GOLD
 from ingestion.log import ResultadoMes, Status
+from ingestion.parametros_gold import valores_sql, valores_sql_de_um_mes
 from ingestion.schema_catalog import Coluna, EntradaCatalogo, gravar_csv
 
 CONFIG = Config(
@@ -140,6 +143,89 @@ def test_reconstruir_gold_com_teto_maior():
     assert "CREATE OR REPLACE TABLE `p.go.agg_corridas_dia`" in sql
     assert "FROM `p.si.yellow_trips`" in sql
     assert job_config.maximum_bytes_billed == bl.TETO_BYTES_GOLD
+
+
+GOLD = "p.go.agg_corridas_dia"
+JAN, FEV = date(2022, 1, 1), date(2022, 2, 1)
+
+
+def _gold(colunas=COLUNAS_GOLD, labels=None):
+    labels = {"parametros": valores_sql()["gold_parametros"]} if labels is None else labels
+    return SimpleNamespace(expires=None, schema=[bigquery.SchemaField(c, "STRING") for c in colunas], labels=labels)
+
+
+def test_atualizar_gold_roda_so_o_incremental_dos_meses():
+    cliente = ClienteFalso()
+    cliente.tabelas[GOLD] = _gold()
+    assert bl.atualizar_gold(cliente, CONFIG, [FEV, JAN]) == [JAN, FEV]
+    [(sql, job_config, local)] = cliente.consultas
+    assert f"DELETE FROM `{GOLD}`" in sql and f"INSERT INTO `{GOLD}`" in sql
+    assert "CREATE OR REPLACE" not in sql
+    assert job_config.maximum_bytes_billed == bl.TETO_BYTES_GOLD and local == "us-central1"
+
+
+def test_atualizar_gold_pula_meses_fora_do_periodo(caplog):
+    caplog.set_level("INFO", logger="ingestion")
+    cliente = ClienteFalso()
+    cliente.tabelas[GOLD] = _gold()
+    assert bl.atualizar_gold(cliente, CONFIG, [date(2011, 1, 1), JAN, date(2026, 6, 1)]) == [JAN]
+    assert "2011-01, 2026-06" in caplog.text
+    assert "2011" not in cliente.consultas[0][0] and "2026" not in cliente.consultas[0][0]
+
+
+def test_atualizar_gold_sem_mes_no_periodo_nao_consulta():
+    cliente = ClienteFalso()
+    assert bl.atualizar_gold(cliente, CONFIG, [date(2026, 6, 1)]) == []
+    assert cliente.consultas == [] and cliente.tabelas == {}
+
+
+@pytest.mark.parametrize(
+    ("tabela", "mensagem"),
+    [
+        (_gold(colunas=COLUNAS_GOLD[1:]), r"outro schema \(\['mes_referencia'\]\)"),  # gold antigo, sem mês
+        (_gold(colunas=COLUNAS_GOLD[::-1]), "ordem diferente"),
+        (_gold(labels={}), "outro período ou outra regra"),
+        (_gold(labels={"parametros": "000000000000"}), "outro período ou outra regra"),
+        (_gold(labels={"parametros": valores_sql_de_um_mes(JAN)["gold_parametros"]}), "outro período"),  # --gold-mes
+    ],
+)
+def test_atualizar_gold_recusa_tabela_incompativel_sem_escrever(tabela, mensagem):
+    cliente = ClienteFalso()
+    cliente.tabelas[GOLD] = tabela
+    with pytest.raises(bl.GoldIncompativel, match=mensagem) as erro:
+        bl.atualizar_gold(cliente, CONFIG, [JAN])
+    assert "--gold-completo" in str(erro.value)
+    assert cliente.consultas == []
+
+
+def test_atualizar_gold_sem_tabela():
+    class SemTabela(ClienteFalso):
+        def get_table(self, destino):
+            raise NotFound(destino)
+
+    cliente = SemTabela()
+    with pytest.raises(bl.GoldIncompativel, match="não existe"):
+        bl.atualizar_gold(cliente, CONFIG, [JAN])
+    assert cliente.consultas == []
+
+
+def test_gold_completo_grava_o_label_que_o_incremental_confere():
+    cliente = ClienteFalso()
+    bl.reconstruir_gold(cliente, CONFIG)
+    assert f"labels = [('parametros', '{valores_sql()['gold_parametros']}')]" in cliente.consultas[0][0]
+
+
+@pytest.mark.parametrize(
+    ("argv", "codigo", "consultas"),
+    [(["--atualizar-gold", "2022-01"], 0, 1), (["--atualizar-gold", "2026-06"], 1, 0)],
+)
+def test_cli_atualizar_gold(monkeypatch, argv, codigo, consultas):
+    cliente = ClienteFalso()
+    cliente.tabelas[GOLD] = _gold()
+    monkeypatch.setattr(bl.Config, "do_ambiente", classmethod(lambda cls: CONFIG))
+    monkeypatch.setattr(bl.bigquery, "Client", lambda project, location: cliente)
+    assert bl.main(argv) == codigo
+    assert len(cliente.consultas) == consultas
 
 
 # ---------------------------------------------------------------- catálogo

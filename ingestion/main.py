@@ -1,7 +1,7 @@
 """Ingestão Yellow Taxi: TLC -> Cloud Storage (raw/) -> BigQuery (bronze -> silver -> gold).
 
 Uso:
-    python -m ingestion.main --start 2022-01 --end 2022-12 [--skip-gold] [--skip-transform]
+    python -m ingestion.main --start 2022-01 --end 2022-12 [--gold-completo | --skip-gold] [--skip-transform]
     python -m ingestion.main --start 2024-01 --end 2024-01 --skip-bigquery [--dry-run]
 
 Sem --start/--end, processa o mês M-2 (a TLC publica com ~2 meses de atraso).
@@ -10,9 +10,10 @@ Configuração pelas variáveis de ambiente de ingestion/config.py.
 
 Para cada mês: baixa, valida o rodapé, grava no GCS, grava a linha do catálogo
 (MERGE), carrega o bronze (WRITE_TRUNCATE), refaz a partição do mês na silver e
-grava 1 linha em bronze.log_execucoes (também em falha). No fim, reconstrói o gold
-se algum mês deu certo. O catálogo do BigQuery precisa ter sido semeado antes
-(python -m ingestion.bigquery_load --semear-catalogo).
+grava 1 linha em bronze.log_execucoes (também em falha). No fim, troca no gold só os
+meses que deram certo e estão no período do gold (DELETE + INSERT); com --gold-completo,
+reconstrói a tabela inteira (1ª montagem, ou mudança de regra ou de período). O catálogo
+do BigQuery precisa ter sido semeado antes (python -m ingestion.bigquery_load --semear-catalogo).
 
 Sai com código 1 se algum mês falhar, se o log não for gravado ou se o gold falhar
 (mês indisponível não é falha).
@@ -37,6 +38,7 @@ from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.download import baixar
 from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, enviar, uri_gcs
+from ingestion.gold_sql import separar_meses
 from ingestion.log import ResultadoMes, Status, agora
 from ingestion.meses import (
     URL_ZONAS,
@@ -165,13 +167,25 @@ def registrar_log(ctx: Contexto, resultado: ResultadoMes) -> bool:
         return False
 
 
-def reconstruir_gold(ctx: Contexto) -> bool:
-    try:
-        bq.reconstruir_gold(ctx.cliente_bq, ctx.config)
+def atualizar_gold(ctx: Contexto, resultados: list[ResultadoMes], completo: bool) -> bool:
+    """Gold no fim da execução, se algum mês deu certo; False se falhar.
+
+    Um mês com FALHA não é trocado: o gold continua com a versão anterior dele.
+    """
+    carregados = [r.mes_referencia for r in resultados if r.status is Status.SUCESSO]
+    if not carregados:
         return True
+    try:
+        if completo:
+            bq.reconstruir_gold(ctx.cliente_bq, ctx.config)
+        else:
+            bq.atualizar_gold(ctx.cliente_bq, ctx.config, carregados)
+        return True
+    except bq.GoldIncompativel as erro:
+        logger.error("gold não atualizado: %s", erro)
     except Exception:
-        logger.exception("falha ao reconstruir o gold")
-        return False
+        logger.exception("falha ao atualizar o gold")
+    return False
 
 
 def descrever_plano(meses: list[date], config: Config, args: argparse.Namespace) -> None:
@@ -184,11 +198,15 @@ def descrever_plano(meses: list[date], config: Config, args: argparse.Namespace)
             if not args.skip_transform:
                 destinos.append(f"{config.projeto}.{config.dataset_silver}.yellow_trips (partição do mês)")
         logger.info("[dry-run] %s: %s", formatar_mes(mes), " -> ".join(destinos))
-    if _reconstroi_gold(args):
-        logger.info("[dry-run] no fim: %s.%s.agg_corridas_dia (CREATE OR REPLACE)", config.projeto, config.dataset_gold)
+    if _monta_gold(args):
+        dentro, _ = separar_meses(meses)
+        como = f"DELETE + INSERT de {', '.join(map(formatar_mes, dentro))}" if dentro else "sem mudança: meses fora do período"
+        if args.gold_completo:
+            como = "CREATE OR REPLACE da tabela inteira"
+        logger.info("[dry-run] no fim: %s.%s.agg_corridas_dia (%s)", config.projeto, config.dataset_gold, como)
 
 
-def _reconstroi_gold(args: argparse.Namespace) -> bool:
+def _monta_gold(args: argparse.Namespace) -> bool:
     return not (args.skip_bigquery or args.skip_transform or args.skip_gold)
 
 
@@ -206,8 +224,14 @@ def _parse_args(argv: list[str] | None, hoje: date) -> tuple[argparse.Namespace,
     parser.add_argument(
         "--skip-transform", action="store_true", help="carrega bronze e catálogo, sem silver nem gold"
     )
-    parser.add_argument("--skip-gold", action="store_true", help="não reconstrói o gold no fim")
+    parser.add_argument("--skip-gold", action="store_true", help="não atualiza o gold no fim")
+    parser.add_argument(
+        "--gold-completo", action="store_true",
+        help="reconstrói o gold inteiro no fim, em vez de trocar só os meses carregados",
+    )
     args = parser.parse_args(argv)
+    if args.gold_completo and not _monta_gold(args):
+        parser.error("--gold-completo não combina com --skip-gold, --skip-transform ou --skip-bigquery")
 
     if (args.start is None) != (args.end is None):
         parser.error("informe --start e --end juntos (ou nenhum, para o mês M-2)")
@@ -270,8 +294,8 @@ def main(argv: list[str] | None = None, hoje: date | None = None) -> int:
                 log_ok = registrar_log(ctx, resultado) and log_ok
 
     gold_ok = True
-    if _reconstroi_gold(args) and any(r.status is Status.SUCESSO for r in resultados):
-        gold_ok = reconstruir_gold(ctx)
+    if _monta_gold(args):
+        gold_ok = atualizar_gold(ctx, resultados, args.gold_completo)
 
     _resumir(resultados)
     falhou = any(r.status is Status.FALHA for r in resultados)

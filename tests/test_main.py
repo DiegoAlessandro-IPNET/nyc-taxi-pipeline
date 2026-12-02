@@ -189,7 +189,16 @@ def bq_falso(monkeypatch):
     monkeypatch.setattr(m.bq, "carregar_bronze", etapa("bronze", lambda mes: estado["linhas_bronze"] or 3))
     monkeypatch.setattr(m.bq, "transformar_silver", etapa("silver"))
     monkeypatch.setattr(m.bq, "contar_silver", etapa("contagem", lambda mes: (3, 1)))
-    monkeypatch.setattr(m.bq, "reconstruir_gold", etapa("gold"))
+    monkeypatch.setattr(m.bq, "reconstruir_gold", etapa("gold completo"))
+
+    def atualizar_gold(cliente, config, meses):
+        estado["chamadas"].append(("gold", *[f"{mes:%Y-%m}" for mes in meses]))
+        if "gold" in estado["falhar"]:
+            raise RuntimeError("gold falhou")
+        if "gold incompatível" in estado["falhar"]:
+            raise m.bq.GoldIncompativel("reconstrua com --gold-completo")
+
+    monkeypatch.setattr(m.bq, "atualizar_gold", atualizar_gold)
 
     def gravar_log(cliente, config, resultado):
         if "log" in estado["falhar"]:
@@ -232,7 +241,67 @@ def test_coluna_desconhecida_vai_para_avisos(ambiente, falsos, bq_falso):
     assert log.avisos.startswith("COLUNA_DESCONHECIDA: request_source")
 
 
-def test_falha_no_bronze_grava_log_e_nao_reconstroi_gold(ambiente, falsos, bq_falso):
+def _golds(chamadas):
+    return [c for c in chamadas if c[0].startswith("gold")]
+
+
+def test_gold_incremental_por_padrao_so_com_os_meses_que_deram_certo(ambiente, falsos, bq_falso):
+    falsos["comportamento"] = {
+        "yellow_tripdata_2022-02.parquet": "indisponivel",
+        "yellow_tripdata_2022-03.parquet": "erro",
+    }
+    assert m.main(["--start", "2022-01", "--end", "2022-04"]) == 1  # 2022-03 falhou
+    assert _golds(bq_falso["chamadas"]) == [("gold", "2022-01", "2022-04")]
+    assert _nomes(bq_falso["chamadas"])[-1] == "gold"  # uma vez, no fim
+
+
+def test_gold_completo_reconstroi_tudo_uma_vez(ambiente, falsos, bq_falso):
+    assert m.main(["--start", "2022-01", "--end", "2022-02", "--gold-completo"]) == 0
+    assert _golds(bq_falso["chamadas"]) == [("gold completo",)]
+
+
+def test_gold_incompativel_sai_com_erro_sem_reconstruir(ambiente, falsos, bq_falso, caplog):
+    bq_falso["falhar"] = {"gold incompatível"}
+    assert m.main(["--start", "2022-01", "--end", "2022-01"]) == 1
+    assert _golds(bq_falso["chamadas"]) == [("gold", "2022-01")]  # não cai sozinho na reconstrução completa
+    assert "--gold-completo" in caplog.text
+    assert [r.status for r in bq_falso["logs"]] == [Status.SUCESSO]
+
+
+def test_gold_completo_que_falha_sai_com_erro(ambiente, falsos, bq_falso):
+    bq_falso["falhar"] = {"gold completo"}
+    assert m.main(["--start", "2022-01", "--end", "2022-01", "--gold-completo"]) == 1
+
+
+def test_gold_completo_sem_mes_carregado_nao_reconstroi(ambiente, falsos, bq_falso):
+    falsos["comportamento"] = {"yellow_tripdata_2022-01.parquet": "indisponivel"}
+    assert m.main(["--start", "2022-01", "--end", "2022-01", "--gold-completo"]) == 0
+    assert _golds(bq_falso["chamadas"]) == []
+
+
+@pytest.mark.parametrize("pular", ["--skip-gold", "--skip-transform", "--skip-bigquery"])
+def test_gold_completo_nao_combina_com_skip(pular):
+    with pytest.raises(SystemExit) as saida:
+        m._parse_args(["--start", "2022-01", "--end", "2022-01", "--gold-completo", pular], hoje=date(2026, 12, 2))
+    assert saida.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("argv", "esperado"),
+    [
+        (["--start", "2022-01", "--end", "2022-02"], "agg_corridas_dia (DELETE + INSERT de 2022-01, 2022-02)"),
+        (["--start", "2022-12", "--end", "2023-01"], "agg_corridas_dia (DELETE + INSERT de 2022-12)"),
+        (["--start", "2026-06", "--end", "2026-06"], "agg_corridas_dia (sem mudança: meses fora do período)"),
+        (["--start", "2022-01", "--end", "2022-01", "--gold-completo"], "agg_corridas_dia (CREATE OR REPLACE da tabela inteira)"),
+    ],
+)
+def test_dry_run_diz_como_o_gold_seria_montado(ambiente, falsos, caplog, argv, esperado):
+    caplog.set_level("INFO", logger="ingestion")
+    assert m.main([*argv, "--dry-run"]) == 0
+    assert esperado in caplog.text
+
+
+def test_falha_no_bronze_grava_log_e_nao_monta_gold(ambiente, falsos, bq_falso):
     bq_falso["falhar"] = {"bronze"}
     assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 1
     [log] = bq_falso["logs"]
@@ -254,7 +323,7 @@ def test_mes_indisponivel_grava_log_sem_carga(ambiente, falsos, bq_falso):
     assert _nomes(bq_falso["chamadas"]).count("bronze") == 1
 
 
-def test_so_indisponivel_nao_reconstroi_gold(ambiente, falsos, bq_falso):
+def test_so_indisponivel_nao_monta_gold(ambiente, falsos, bq_falso):
     falsos["comportamento"] = {"yellow_tripdata_2024-01.parquet": "indisponivel"}
     assert m.main(["--start", "2024-01", "--end", "2024-01"]) == 0
     assert "gold" not in _nomes(bq_falso["chamadas"])
