@@ -10,7 +10,7 @@ from ingestion.sql import renderizar
 RAIZ = Path(__file__).resolve().parents[1]
 GOLD = "transformations/gold/agg_corridas_dia.sql"
 VALORES = {"project": "p", "bronze": "b", "silver": "s", "gold": "g"}
-FILTRO_PERIODO = "mes_referencia BETWEEN DATE '${gold_mes_inicio}' AND DATE '${gold_mes_fim}'"
+PERIODO = "BETWEEN DATE '${consulta_inicio}' AND DATE '${consulta_fim}'"
 # Seis condições da regra de corrida válida, na forma `NOT COALESCE(...) AS falha_x`.
 _CONDICAO = re.compile(r"^\s*(NOT COALESCE\(.+\) AS falha_\w+),?$", re.M)
 
@@ -24,11 +24,10 @@ def test_lista_de_colunas_segue_a_ordem_do_select(colunas_ddl, colunas_select):
     assert [nome for nome, _ in colunas_ddl(GOLD)] == colunas_select(_ler(GOLD))
 
 
-def test_gold_le_so_a_silver_no_periodo_da_entrega():
+def test_gold_le_so_a_silver_e_todos_os_meses():
     sql = _ler(GOLD)
     assert re.findall(r"`\$\{project\}\.\$\{(\w+)\}\.(\w+)`", sql) == [("gold", "agg_corridas_dia"), ("silver", "yellow_trips")]
-    assert FILTRO_PERIODO in sql
-    assert "DATE '2022-01-01' AND DATE '2022-12-01'" in renderizar(sql, VALORES)
+    assert not re.search(r"^\s*WHERE\b", sql, re.M)
 
 
 def test_gold_tem_as_seis_condicoes_da_regra():
@@ -62,15 +61,19 @@ def test_consultas_obrigatorias_existem_com_referencia_na_silver():
 
 
 @pytest.mark.parametrize("consulta", CONSULTAS)
-def test_consulta_le_so_o_gold(consulta):
-    assert set(_TABELA.findall((QUERIES / consulta).read_text(encoding="utf-8"))) == {("gold", "agg_corridas_dia")}
+def test_consulta_le_so_a_sua_tabela_de_consumo_no_periodo(consulta):
+    sql = (QUERIES / consulta).read_text(encoding="utf-8")
+    assert _TABELA.findall(sql) == [("gold", f"agg_{consulta.removesuffix('.sql')}")]
+    filtro = "data_referencia = DATE '${consulta_dia}'" if consulta.startswith("q2") else f"data_referencia {PERIODO}"
+    assert sql.count(f"WHERE {filtro}") == 1
 
 
 @pytest.mark.parametrize("consulta", CONSULTAS)
-def test_referencia_le_so_a_silver_no_periodo_do_gold(consulta):
+def test_referencia_le_so_a_silver_no_mesmo_periodo(consulta):
     sql = (QUERIES / "silver" / consulta).read_text(encoding="utf-8")
     assert set(_TABELA.findall(sql)) == {("silver", "yellow_trips")}
-    assert FILTRO_PERIODO in sql
+    filtro = "mes_referencia = DATE_TRUNC(DATE '${consulta_dia}', MONTH)" if consulta.startswith("q2") else f"mes_referencia {PERIODO}"
+    assert sql.count(f"WHERE {filtro}") == 1
 
 
 @pytest.mark.parametrize("consulta", CONSULTAS)

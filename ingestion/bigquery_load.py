@@ -47,7 +47,6 @@ from ingestion.gold_sql import (
     NOME_GOLD,
     TABELAS_CONSUMO,
     gerar_sql_incremental,
-    separar_meses,
     sql_completo,
     sql_consumo,
 )
@@ -63,7 +62,7 @@ logger = logging.getLogger(__name__)
 GB = 1024**3
 TETO_BYTES_PADRAO = 1 * GB
 TETO_BYTES_SILVER = 5 * GB  # um mês de 2022 lê ~0,4 GB do bronze; 2011-01, ~2 GB
-TETO_BYTES_GOLD = 10 * GB  # 2022 inteiro: ~3,7 GB; um mês: ~0,3 GB
+TETO_BYTES_GOLD = 10 * GB  # ~93 bytes por corrida: 2022 inteiro = 3,44 GiB; cabem ~115 milhões de corridas
 
 TABELA_ZONAS = "taxi_zone_lookup"
 TABELA_CATALOGO = "catalogo_schemas"
@@ -79,7 +78,7 @@ class CatalogoInconsistente(ValueError):
 
 
 class GoldIncompativel(RuntimeError):
-    """O gold não existe, tem outro schema ou foi montado com outro período ou outra regra."""
+    """O gold não existe, tem outro schema ou foi montado com outra regra."""
 
 
 def nome_tabela(config: Config, dataset: str, tabela: str) -> str:
@@ -262,15 +261,15 @@ def contar_silver(cliente: bigquery.Client, config: Config, mes: date) -> tuple[
 
 
 def reconstruir_gold(cliente: bigquery.Client, config: Config) -> None:
-    """CREATE OR REPLACE de gold.agg_corridas_dia (período e regra de ingestion/parametros_gold.py)."""
+    """CREATE OR REPLACE de gold.agg_corridas_dia, com todos os meses da silver."""
     executar(cliente, config, sql_completo(), "gold completo", teto_bytes=TETO_BYTES_GOLD)
 
 
 def conferir_gold(cliente: bigquery.Client, config: Config) -> None:
     """Recusa a carga incremental num gold com que ela não combina (lê só metadados, sem custo).
 
-    Trocar um mês num gold montado com outra regra, outro período ou outro schema deixaria
-    meses com contas diferentes na mesma tabela.
+    Trocar um mês num gold montado com outra regra ou outro schema deixaria meses com contas
+    diferentes na mesma tabela. O período não é conferido: qualquer mês pode entrar.
     """
     destino = nome_tabela(config, config.dataset_gold, NOME_GOLD)
     refazer = "reconstrua com --gold-completo"
@@ -285,30 +284,23 @@ def conferir_gold(cliente: bigquery.Client, config: Config) -> None:
     gravado, esperado = tabela.labels.get("parametros"), valores_parametros_gold()["gold_parametros"]
     if gravado != esperado:
         raise GoldIncompativel(
-            f"{destino} foi montada com outro período ou outra regra (parametros={gravado}, esperado={esperado}): {refazer}"
+            f"{destino} foi montada com outra regra (parametros={gravado}, esperado={esperado}): {refazer}"
         )
 
 
 def atualizar_gold(cliente: bigquery.Client, config: Config, meses: Sequence[date]) -> list[date]:
-    """Troca no gold só os meses dados (DELETE + INSERT, numa transação); devolve os atualizados.
-
-    Meses fora do período do gold (ex.: demonstrações de drift) são pulados, com aviso no log.
-    """
-    dentro, fora = separar_meses(meses)
-    if fora:
-        logger.info("gold: fora do período, não entram: %s", ", ".join(map(formatar_mes, fora)))
-    if not dentro:
-        return []
+    """Troca no gold só os meses dados (DELETE + INSERT, numa transação); devolve os atualizados."""
+    sql, atualizados = gerar_sql_incremental(meses), sorted(set(meses))
     conferir_gold(cliente, config)
-    rotulo = f"gold {', '.join(map(formatar_mes, dentro))}"
-    executar(cliente, config, gerar_sql_incremental(dentro), rotulo, teto_bytes=TETO_BYTES_GOLD)
-    return dentro
+    rotulo = f"gold {', '.join(map(formatar_mes, atualizados))}"
+    executar(cliente, config, sql, rotulo, teto_bytes=TETO_BYTES_GOLD)
+    return atualizados
 
 
 def atualizar_consumo(cliente: bigquery.Client, config: Config) -> None:
-    """CREATE OR REPLACE das tabelas de consumo, lendo só o gold (~60 MB no total).
+    """CREATE OR REPLACE das tabelas de consumo, lendo só o gold (~75 MB com os 12 meses de 2022).
 
-    Confere o gold antes: um gold parcial (--gold-mes) daria respostas parciais ao dashboard.
+    Confere o gold antes: com outro schema ou outra regra, o dashboard mostraria números errados.
     Cada tabela é trocada de uma vez; se uma falhar, as seguintes ficam como estavam.
     """
     conferir_gold(cliente, config)
@@ -369,8 +361,6 @@ def main(argv: list[str] | None = None) -> int:
         cliente = bigquery.Client(project=config.projeto, location=config.localizacao)
         if args.atualizar_gold:
             atualizados = atualizar_gold(cliente, config, args.atualizar_gold)
-            if not atualizados:
-                raise ValueError("nenhum dos meses está no período do gold")
             logger.info("gold atualizado: %s", ", ".join(map(formatar_mes, atualizados)))
             atualizar_consumo(cliente, config)
         elif args.atualizar_consumo:

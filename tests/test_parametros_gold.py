@@ -1,18 +1,25 @@
+import hashlib
+import json
 import re
 from datetime import date
+from pathlib import Path
 
 import pytest
 
-from ingestion.parametros_gold import PARAMETROS_GOLD, ParametrosInvalidos, valores_sql, valores_sql_de_um_mes
+from ingestion import parametros_gold
+from ingestion.parametros_gold import PARAMETROS_GOLD, ParametrosInvalidos, valores_periodo, valores_sql
 from ingestion.sql import renderizar
+
+RAIZ = Path(__file__).resolve().parents[1]
 
 
 def test_valores_padrao_da_entrega():
     valores = valores_sql()
     del valores["gold_parametros"]
     assert valores == {
-        "gold_mes_inicio": "2022-01-01",
-        "gold_mes_fim": "2022-12-01",
+        "consulta_inicio": "2022-01-01",
+        "consulta_fim": "2022-12-31",
+        "consulta_dia": "2022-01-15",
         "regra_distancia_minima": "0",
         "regra_valor_minimo": "0",
         "regra_duracao_min_segundos": "60",
@@ -22,21 +29,49 @@ def test_valores_padrao_da_entrega():
     }
 
 
-def test_valores_de_um_mes_so_mudam_o_periodo():
-    valores = valores_sql_de_um_mes(date(2022, 3, 1))
-    assert (valores["gold_mes_inicio"], valores["gold_mes_fim"]) == ("2022-03-01", "2022-03-01")
-    periodo = {"gold_mes_inicio", "gold_mes_fim", "gold_parametros"}
-    assert {k: v for k, v in valores.items() if k not in periodo} == {
-        k: v for k, v in valores_sql().items() if k not in periodo
-    }
+@pytest.mark.parametrize(
+    ("inicio", "fim", "esperado"),
+    [
+        (date(2022, 1, 1), date(2022, 12, 1), ("2022-01-01", "2022-12-31")),
+        (date(2020, 2, 1), date(2020, 2, 1), ("2020-02-01", "2020-02-29")),  # bissexto
+        (date(2011, 1, 1), date(2026, 6, 1), ("2011-01-01", "2026-06-30")),
+    ],
+)
+def test_periodo_das_consultas_em_meses_inteiros(inicio, fim, esperado):
+    valores = valores_periodo(inicio, fim)
+    assert (valores["consulta_inicio"], valores["consulta_fim"]) == esperado
 
 
-def test_resumo_dos_parametros_muda_com_qualquer_um():
+def test_periodo_invertido():
+    with pytest.raises(ParametrosInvalidos):
+        valores_periodo(date(2022, 2, 1), date(2022, 1, 1))
+
+
+@pytest.mark.parametrize("chave", sorted(PARAMETROS_GOLD))
+def test_label_do_gold_muda_com_qualquer_parametro_da_regra(chave):
     resumo = valores_sql()["gold_parametros"]
     assert re.fullmatch(r"[0-9a-f]{12}", resumo)  # válido como label do BigQuery
     assert valores_sql()["gold_parametros"] == resumo
-    assert valores_sql({**PARAMETROS_GOLD, "regra_valor_minimo": 1})["gold_parametros"] != resumo
-    assert valores_sql_de_um_mes(date(2022, 1, 1))["gold_parametros"] != resumo  # gold parcial não passa por completo
+    assert valores_sql({**PARAMETROS_GOLD, chave: PARAMETROS_GOLD[chave] + 1})["gold_parametros"] != resumo
+
+
+def test_label_do_gold_nao_depende_do_periodo(monkeypatch):
+    resumo = valores_sql()["gold_parametros"]
+    monkeypatch.setitem(parametros_gold.PARAMETROS_CONSULTA, "consulta_inicio", date(2011, 1, 1))
+    assert valores_sql()["consulta_inicio"] == "2011-01-01"
+    assert valores_sql()["gold_parametros"] == resumo
+
+
+def test_migracao_so_troca_o_label_do_gold_montado_com_a_regra_atual():
+    # O label antigo era o resumo de período (2022) + regra: com a regra de hoje, tem de dar o mesmo valor.
+    antigo = {"gold_mes_inicio": "2022-01-01", "gold_mes_fim": "2022-12-01"} | {k: repr(v) for k, v in PARAMETROS_GOLD.items()}
+    label_antigo = hashlib.sha256(json.dumps(antigo, sort_keys=True).encode()).hexdigest()[:12]
+    sql = (RAIZ / "transformations/migracoes/gold_label_so_regra.sql").read_text(encoding="utf-8")
+    assert f"option_value LIKE '%{label_antigo}%'" in sql
+    assert "labels = [('parametros', '${gold_parametros}')]" in sql
+    instrucoes = re.sub(r"--[^\n]*", "", sql)
+    assert not re.search(r"\b(CREATE|INSERT|DELETE|MERGE|UPDATE|DROP|TRUNCATE)\b", instrucoes)
+    assert instrucoes.index("ASSERT") < instrucoes.index("ALTER TABLE")
 
 
 def test_numero_decimal_vira_literal():
@@ -46,9 +81,6 @@ def test_numero_decimal_vira_literal():
 @pytest.mark.parametrize(
     ("chave", "valor"),
     [
-        ("gold_mes_inicio", date(2022, 1, 15)),  # não é 1º dia do mês
-        ("gold_mes_inicio", "2022-01-01"),  # texto em vez de date
-        ("gold_mes_inicio", date(2023, 1, 1)),  # depois do fim
         ("regra_distancia_minima", "0; DROP TABLE x"),
         ("regra_valor_minimo", True),
         ("regra_valor_minimo", float("nan")),
@@ -72,7 +104,7 @@ def test_chave_faltando_ou_sobrando():
 
 
 def test_renderizar_inclui_parametros_do_gold():
-    sql = "WHERE x BETWEEN ${regra_location_id_min} AND ${regra_location_id_max} AND d >= DATE '${gold_mes_inicio}'"
+    sql = "WHERE x BETWEEN ${regra_location_id_min} AND ${regra_location_id_max} AND d >= DATE '${consulta_inicio}'"
     assert renderizar(sql, {}) == "WHERE x BETWEEN 1 AND 263 AND d >= DATE '2022-01-01'"
 
 

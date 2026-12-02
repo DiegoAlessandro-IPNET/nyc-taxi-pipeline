@@ -11,10 +11,10 @@ Configuração pelas variáveis de ambiente de ingestion/config.py.
 Para cada mês: baixa, valida o rodapé, grava no GCS, grava a linha do catálogo
 (MERGE), carrega o bronze (WRITE_TRUNCATE), refaz a partição do mês na silver e
 grava 1 linha em bronze.log_execucoes (também em falha). No fim, troca no gold só os
-meses que deram certo e estão no período do gold (DELETE + INSERT); com --gold-completo,
-reconstrói a tabela inteira (1ª montagem, ou mudança de regra ou de período). Se o gold
-mudou, refaz em seguida as tabelas de consumo (Q2, Q3, Q4 e Q6), que leem só o gold. O catálogo
-do BigQuery precisa ter sido semeado antes (python -m ingestion.bigquery_load --semear-catalogo).
+meses que deram certo (DELETE + INSERT); com --gold-completo, reconstrói a tabela inteira
+a partir da silver (1ª montagem, ou mudança de regra ou de schema). Se o gold mudou,
+refaz em seguida as tabelas de consumo (Q2, Q3, Q4 e Q6), que leem só o gold. O catálogo do
+BigQuery precisa ter sido semeado antes (python -m ingestion.bigquery_load --semear-catalogo).
 
 Sai com código 1 se algum mês falhar, se o log não for gravado ou se o gold falhar
 (mês indisponível não é falha).
@@ -39,7 +39,7 @@ from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.download import baixar
 from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, enviar, uri_gcs
-from ingestion.gold_sql import TABELAS_CONSUMO, separar_meses
+from ingestion.gold_sql import TABELAS_CONSUMO
 from ingestion.log import ResultadoMes, Status, agora
 from ingestion.meses import (
     URL_ZONAS,
@@ -179,8 +179,8 @@ def atualizar_gold(ctx: Contexto, resultados: list[ResultadoMes], completo: bool
     try:
         if completo:
             bq.reconstruir_gold(ctx.cliente_bq, ctx.config)
-        elif not bq.atualizar_gold(ctx.cliente_bq, ctx.config, carregados):
-            return True  # nenhum mês no período: o gold não mudou, nem o consumo
+        else:
+            bq.atualizar_gold(ctx.cliente_bq, ctx.config, carregados)
         bq.atualizar_consumo(ctx.cliente_bq, ctx.config)
         return True
     except bq.GoldIncompativel as erro:
@@ -201,13 +201,11 @@ def descrever_plano(meses: list[date], config: Config, args: argparse.Namespace)
                 destinos.append(f"{config.projeto}.{config.dataset_silver}.yellow_trips (partição do mês)")
         logger.info("[dry-run] %s: %s", formatar_mes(mes), " -> ".join(destinos))
     if _monta_gold(args):
-        dentro, _ = separar_meses(meses)
-        como = f"DELETE + INSERT de {', '.join(map(formatar_mes, dentro))}" if dentro else "sem mudança: meses fora do período"
+        como = f"DELETE + INSERT de {', '.join(map(formatar_mes, meses))}"
         if args.gold_completo:
             como = "CREATE OR REPLACE da tabela inteira"
         logger.info("[dry-run] no fim: %s.%s.agg_corridas_dia (%s)", config.projeto, config.dataset_gold, como)
-        if dentro or args.gold_completo:
-            logger.info("[dry-run] depois: consumo (CREATE OR REPLACE): %s", ", ".join(TABELAS_CONSUMO))
+        logger.info("[dry-run] depois: consumo (CREATE OR REPLACE): %s", ", ".join(TABELAS_CONSUMO))
 
 
 def _monta_gold(args: argparse.Namespace) -> bool:

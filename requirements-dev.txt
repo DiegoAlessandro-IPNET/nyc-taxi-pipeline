@@ -1,3 +1,6 @@
 # Dependências de desenvolvimento (testes)
 -r requirements.txt
 pytest>=8
+# SQL do BigQuery executado localmente nos testes
+duckdb>=1.1
+sqlglot>=25

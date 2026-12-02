@@ -3,14 +3,16 @@
 Placeholders:
   - ${project}, ${bronze}, ${silver}, ${gold}: variáveis de ambiente GCP_PROJECT_ID,
     BQ_DATASET_BRONZE, BQ_DATASET_SILVER e BQ_DATASET_GOLD;
-  - ${gold_*} e ${regra_*}: período do gold e limites da regra de corrida válida,
-    de ingestion/parametros_gold.py (sempre incluídos; quem chama pode sobrescrever).
+  - ${regra_*} e ${gold_parametros}: limites da regra de corrida válida;
+    ${consulta_*}: período das consultas. De ingestion/parametros_gold.py (sempre incluídos;
+    quem chama pode sobrescrever).
 
 Uso (imprime o SQL pronto, para conferir ou mandar ao bq):
     python -m ingestion.sql transformations/ddl/silver/yellow_trips.sql \
         | bq query --use_legacy_sql=false --location=us-central1
 
---gold-mes AAAA-MM reduz o período do gold a um mês (conferência antes do período inteiro).
+--periodo AAAA-MM AAAA-MM troca o período das consultas de transformations/queries/ (padrão:
+2022, o da apresentação). O gold e as tabelas de consumo não têm filtro de período.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from pathlib import Path
 from ingestion.cli import arg_mes
 from ingestion.config import PLACEHOLDERS_SQL, VARIAVEIS
 from ingestion.parametros_gold import valores_sql as valores_parametros_gold
-from ingestion.parametros_gold import valores_sql_de_um_mes
+from ingestion.parametros_gold import valores_periodo
 
 # placeholder -> variável de ambiente (derivado do config.py, fonte única)
 VARIAVEIS_AMBIENTE = {chave: VARIAVEIS[campo] for chave, campo in PLACEHOLDERS_SQL.items()}
@@ -43,7 +45,8 @@ def valores_do_ambiente(ambiente: Mapping[str, str] = os.environ) -> dict[str, s
 def renderizar(sql: str, valores: Mapping[str, str]) -> str:
     """Substitui os placeholders; falha se algum usado no SQL não tiver valor.
 
-    Os parâmetros do gold (${gold_*}, ${regra_*}) entram sempre; `valores` tem prioridade.
+    Os parâmetros de parametros_gold.py (regra e período das consultas) entram sempre; `valores`
+    tem prioridade.
     """
     try:
         return string.Template(sql).substitute({**valores_parametros_gold(), **valores})
@@ -64,13 +67,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("arquivo", type=Path)
     parser.add_argument(
-        "--gold-mes", type=arg_mes, metavar="AAAA-MM", help="reduz o período do gold a este mês (só para conferência)"
+        "--periodo", type=arg_mes, nargs=2, metavar=("INICIO", "FIM"),
+        help="meses (AAAA-MM) das consultas de transformations/queries/, inclusivos (padrão: 2022)",
     )
     args = parser.parse_args(argv)
     valores = valores_do_ambiente()
-    if args.gold_mes:
-        valores |= valores_sql_de_um_mes(args.gold_mes)
     try:
+        if args.periodo:
+            valores |= valores_periodo(*args.periodo)
         sys.stdout.write(renderizar_arquivo(args.arquivo, valores))
     except ValueError as erro:
         parser.error(str(erro))
