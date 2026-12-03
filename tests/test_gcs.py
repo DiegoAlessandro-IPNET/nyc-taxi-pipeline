@@ -17,6 +17,9 @@ class BlobFalso:
         assert Path(filename).exists()
         self.envios.append((filename, content_type))
 
+    def delete(self):
+        self.envios.clear()
+
 
 class ClienteFalso:
     def __init__(self):
@@ -34,6 +37,19 @@ class ClienteFalso:
 
 def test_caminho_raw():
     assert gcs.caminho_raw(date(2024, 1, 1)) == "raw/ano=2024/mes=01/yellow_tripdata_2024-01.parquet"
+
+
+def test_copia_de_carga_fora_do_raw():
+    assert gcs.caminho_carga(date(2019, 1, 1)) == "carga/ano=2019/mes=01/yellow_tripdata_2019-01.parquet"
+
+
+def test_apagar(tmp_path):
+    arquivo = tmp_path / "a.parquet"
+    arquivo.write_bytes(b"abc")
+    cliente = ClienteFalso()
+    gcs.enviar(arquivo, "b", "carga/x.parquet", cliente)
+    gcs.apagar("b", "carga/x.parquet", cliente)
+    assert cliente.blobs[("b", "carga/x.parquet")].envios == []
 
 
 @pytest.mark.parametrize(

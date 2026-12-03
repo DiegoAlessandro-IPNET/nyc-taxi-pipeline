@@ -186,7 +186,7 @@ def bq_falso(monkeypatch):
     monkeypatch.setattr(m.bq, "versoes_conhecidas", etapa("versoes", lambda: estado["versoes"]))
     monkeypatch.setattr(m.bq, "carregar_zonas", etapa("zonas", 1))
     monkeypatch.setattr(m.bq, "gravar_catalogo", etapa("catalogo"))
-    monkeypatch.setattr(m.bq, "carregar_bronze", etapa("bronze", lambda mes: estado["linhas_bronze"] or 3))
+    monkeypatch.setattr(m.bq, "carregar_bronze", etapa("bronze", lambda mes, caminho: estado["linhas_bronze"] or 3))
     monkeypatch.setattr(m.bq, "transformar_silver", etapa("silver"))
     monkeypatch.setattr(m.bq, "contar_silver", etapa("contagem", lambda mes: (3, 1)))
     monkeypatch.setattr(m.bq, "reconstruir_gold", etapa("gold completo"))

@@ -57,7 +57,7 @@ De 2011-01 a 2026-09, nenhum sinônimo explícito foi necessário. Regra: um sin
 | Situação | Na silver | Em `log_execucoes.avisos` |
 |---|---|---|
 | Coluna conhecida, tipo conversível | `SAFE_CAST(coluna AS tipo_alvo)`: valor inválido vira `NULL` | – |
-| Coluna conhecida, vazia no mês (tipo Arrow `null`) ou ausente | `NULL` | – |
+| Coluna conhecida, vazia no mês (tipo Arrow `null` no arquivo da TLC; `INT64` toda `NULL` no bronze) ou ausente | `NULL` | – |
 | Coluna conhecida, tipo que o BigQuery não converte (ex.: INT64 → DATETIME) | `NULL` | `TIPO_INCOMPATIVEL: ...` |
 | Coluna desconhecida (fora do dicionário) | não entra; fica só no bronze | `COLUNA_DESCONHECIDA: ...` |
 | Duas colunas do mês na mesma coluna da silver (ex.: `airport_fee` e `Airport_fee` juntas) | – | o mês falha com mensagem clara; os outros meses seguem |

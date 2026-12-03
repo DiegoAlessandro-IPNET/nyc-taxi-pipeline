@@ -9,7 +9,8 @@ Aceita meses de 2011-01 em diante; 2009 e 2010 são recusados (outro layout).
 Configuração pelas variáveis de ambiente de ingestion/config.py.
 
 Para cada mês: baixa, valida o rodapé, grava no GCS, grava a linha do catálogo
-(MERGE), carrega o bronze (WRITE_TRUNCATE), refaz a partição do mês na silver e
+(MERGE), carrega o bronze (WRITE_TRUNCATE; se o mês tem colunas vazias, por uma cópia sem
+elas como tipo `null`, ver copia_carga), refaz a partição do mês na silver e
 grava 1 linha em bronze.log_execucoes (também em falha). No fim, troca no gold só os
 meses que deram certo (DELETE + INSERT); com --gold-completo, reconstrói a tabela inteira
 a partir da silver (1ª montagem, ou mudança de regra ou de schema). Se o gold mudou,
@@ -37,8 +38,9 @@ from google.cloud import bigquery, storage
 from ingestion import bigquery_load as bq
 from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
+from ingestion.copia_carga import colunas_vazias, gravar_copia
 from ingestion.download import baixar
-from ingestion.gcs import CAMINHO_ZONAS, caminho_raw, enviar, uri_gcs
+from ingestion.gcs import CAMINHO_ZONAS, apagar, caminho_carga, caminho_raw, enviar, uri_gcs
 from ingestion.gold_sql import TABELAS_CONSUMO
 from ingestion.log import ResultadoMes, Status, agora
 from ingestion.meses import (
@@ -111,11 +113,31 @@ def _conferir(etapa: str, linhas: int, anterior: str, esperado: int | None) -> N
         raise ContagemDivergente(f"linhas_{etapa}={linhas} diferente de linhas_{anterior}={esperado}")
 
 
-def carregar_no_bigquery(entrada: EntradaCatalogo, resultado: ResultadoMes, ctx: Contexto) -> None:
-    """Catálogo -> bronze -> silver do mês, conferindo as contagens entre as etapas."""
+def enviar_copia_de_carga(local: Path, mes: date, vazias: tuple[str, ...], ctx: Contexto) -> str:
+    """Grava no GCS a cópia do Parquet sem colunas de tipo `null` e devolve o caminho dela."""
+    logger.info("%s: colunas vazias sem tipo (%s); bronze carregado por uma cópia com INT32", formatar_mes(mes), ", ".join(vazias))
+    copia = local.with_name(f"carga_{local.name}")
+    try:
+        gravar_copia(local, copia)
+        enviar(copia, ctx.config.bucket, caminho_carga(mes), ctx.cliente_gcs)
+    finally:
+        copia.unlink(missing_ok=True)
+    return caminho_carga(mes)
+
+
+def apagar_copia_de_carga(caminho: str, ctx: Contexto) -> None:
+    """A cópia é temporária: se não sair, fica um aviso e o mês não falha (a próxima carga a sobrescreve)."""
+    try:
+        apagar(ctx.config.bucket, caminho, ctx.cliente_gcs)
+    except Exception as erro:
+        logger.warning("%s não foi apagado: %r", uri_gcs(ctx.config.bucket, caminho), erro)
+
+
+def carregar_no_bigquery(entrada: EntradaCatalogo, resultado: ResultadoMes, ctx: Contexto, caminho: str) -> None:
+    """Catálogo -> bronze (do objeto `caminho`) -> silver do mês, conferindo as contagens entre as etapas."""
     cliente, config, mes = ctx.cliente_bq, ctx.config, entrada.mes_referencia
     bq.gravar_catalogo(cliente, config, [entrada])
-    resultado.linhas_bronze = bq.carregar_bronze(cliente, config, mes)
+    resultado.linhas_bronze = bq.carregar_bronze(cliente, config, mes, caminho)
     _conferir("bronze", resultado.linhas_bronze, "arquivo", resultado.linhas_arquivo)
     if ctx.skip_transform:
         return
@@ -135,16 +157,19 @@ def processar_mes(mes: date, ctx: Contexto) -> ResultadoMes:
     """
     resultado = ResultadoMes(execucao_id=ctx.execucao_id, mes_referencia=mes, inicio=agora())
     local = ctx.pasta / nome_arquivo(mes)
+    copia = None
     try:
         baixar(url_origem(mes), local)
         metadados = pq.read_metadata(local)  # também valida o Parquet
         resultado.linhas_arquivo = metadados.num_rows
         enviar(local, ctx.config.bucket, caminho_raw(mes), ctx.cliente_gcs)
+        schema = metadados.schema.to_arrow_schema()  # o mesmo rodapé que o catálogo lê
+        if ctx.cliente_bq is not None and (vazias := colunas_vazias(schema)):
+            copia = enviar_copia_de_carga(local, mes, vazias, ctx)
         local.unlink(missing_ok=True)  # no Cloud Run, o disco local ocupa memória
         if ctx.cliente_bq is not None:
-            schema = metadados.schema.to_arrow_schema()  # o mesmo rodapé que o catálogo lê
             entrada = entrada_do_schema(mes, schema, metadados.num_rows, ctx.versoes)
-            carregar_no_bigquery(entrada, resultado, ctx)
+            carregar_no_bigquery(entrada, resultado, ctx, copia or caminho_raw(mes))
         resultado.status = Status.SUCESSO
     except MesIndisponivel:
         logger.warning("%s: indisponível na TLC (403/404)", formatar_mes(mes))
@@ -155,6 +180,8 @@ def processar_mes(mes: date, ctx: Contexto) -> ResultadoMes:
     finally:
         resultado.fim = agora()
         local.unlink(missing_ok=True)
+        if copia is not None:
+            apagar_copia_de_carga(copia, ctx)
     return resultado
 
 
