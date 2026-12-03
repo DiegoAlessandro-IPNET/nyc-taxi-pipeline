@@ -111,7 +111,7 @@ python -m ingestion.sql transformations/gold/agg_corridas_dia.sql \
 bq show --format=prettyjson lab-da-academy:diego_gold.agg_corridas_dia | grep -iE 'expiration|clustering' -A2
 ```
 
-**Migração do label (uma vez, pendente).** O gold montado até 02/12/2026 tem o label antigo, que incluía o período (`225c0b6e16f7`). Os dados já estão certos: a regra e o schema não mudaram, e a silver só tem 2022. Por isso **não é preciso `--gold-completo`**; basta trocar o label, o que não mexe nos dados. Até lá, o incremental e o consumo recusam a tabela. O `ASSERT` impede a troca num gold montado com outra regra.
+**Migração do label (feita em 03/12/2026).** O gold montado até 02/12/2026 tinha o label antigo, que incluía o período (`225c0b6e16f7`). Os dados já estavam certos: a regra e o schema não mudaram, e a silver só tinha 2022. Por isso **não foi preciso `--gold-completo`**; bastou trocar o label (`82d8b14fc7e0`), o que não mexe nos dados: linhas, bytes e schema ficaram iguais. O `ASSERT` impede a troca num gold montado com outra regra.
 
 ```bash
 python -m ingestion.sql transformations/migracoes/gold_label_so_regra.sql \
@@ -171,7 +171,7 @@ Outras decisões:
 - **Quando são refeitas:** no fim do `main`, logo depois do gold e só se ele mudou. Com `--skip-gold`, nem o gold nem o consumo mudam. Se o gold falhar, o consumo fica como estava.
 - **`CREATE OR REPLACE`:** rodar de novo não duplica, e as tabelas nascem sem expiração.
 
-**Situação no BigQuery em 02/12/2026:** as quatro tabelas ainda têm o formato anterior (a resposta pronta de 2022), criado pela execução `diego-nyc-taxi-pipeline-6jg48` do Cloud Run Job. O formato por dia foi testado localmente e falta recriá-las, depois da migração do label.
+**Situação no BigQuery em 03/12/2026:** as quatro tabelas foram recriadas no formato por dia, sem expiração: 365, 1.829, 365 e 90.603 linhas (Q2, Q3, Q4 e Q6), 76,5 MB faturados. Filtradas em 2022, dão as respostas da entrega (Q4 = 1.657.120).
 
 Refazer só o consumo:
 

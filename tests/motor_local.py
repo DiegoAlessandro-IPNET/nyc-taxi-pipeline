@@ -38,12 +38,14 @@ COLUNAS_SILVER = """
 
 
 class MotorLocal:
-    def __init__(self, pasta_temporaria: Path):
+    def __init__(self, pasta_temporaria: Path, banco: Path | None = None):
+        """Tabelas em memória ou, com `banco`, num arquivo (para os meses grandes da TLC)."""
         self.con = duckdb.connect()
         self.con.execute("SET memory_limit = '1200MB'")
         self.con.execute("SET threads = 4")
         self.con.execute(f"SET temp_directory = '{pasta_temporaria}'")
-        self.con.execute("ATTACH ':memory:' AS p")
+        self.con.execute(f"ATTACH '{banco or ':memory:'}' AS p")
+        self.con.execute("CREATE SCHEMA p.b")
         self.con.execute("CREATE SCHEMA p.s")
         self.con.execute("CREATE SCHEMA p.g")
 
@@ -52,22 +54,25 @@ class MotorLocal:
         [traduzido] = sqlglot.transpile(renderizar(sql, {**VALORES, **(extra or {})}), read="bigquery", write="duckdb")
         return self.con.execute(traduzido).fetchall()
 
-    def _criar(self, tabela: str, sql: str) -> None:
+    def criar(self, tabela: str, sql: str) -> None:
         """CREATE ... AS do arquivo: o DuckDB recebe só o SELECT (sem lista de colunas e OPTIONS)."""
         self.rodar(f"CREATE OR REPLACE TABLE `${{project}}.${{gold}}.{tabela}` AS\n" + sql.split("\nAS\n", 1)[1])
 
     def montar_gold_completo(self) -> None:
-        self._criar(NOME_GOLD, sql_completo())
+        self.criar(NOME_GOLD, sql_completo())
 
     def atualizar_gold(self, meses: Iterable[date]) -> None:
-        """O DELETE e o INSERT do SQL incremental (sem o bloco de transação, que é do BigQuery)."""
-        sql = gerar_sql_incremental(meses)
+        """A carga incremental do gold (sem o bloco de transação, que é do BigQuery)."""
+        self.trocar(gerar_sql_incremental(meses))
+
+    def trocar(self, sql: str) -> None:
+        """Roda o DELETE e o INSERT de um script com transação (silver ou gold incremental)."""
         self.rodar(re.search(r"DELETE FROM.+?;", sql, re.S).group())
-        self.rodar(re.search(r"INSERT INTO.+?;", sql, re.S).group())
+        self.rodar(re.search(r"INSERT INTO.+?;\n", sql, re.S).group())
 
     def montar_consumo(self) -> None:
         for tabela in TABELAS_CONSUMO:
-            self._criar(tabela, sql_consumo(tabela))
+            self.criar(tabela, sql_consumo(tabela))
 
     def consulta(self, nome: str, inicio: date, fim: date, *, silver: bool = False) -> Linhas:
         """Consulta obrigatória (nas tabelas de consumo ou direto na silver) nos meses inicio..fim."""

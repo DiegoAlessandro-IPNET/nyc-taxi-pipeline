@@ -142,10 +142,12 @@ def carregar_zonas(cliente: bigquery.Client, config: Config) -> int:
     return job.output_rows
 
 
-def carregar_bronze(cliente: bigquery.Client, config: Config, mes: date) -> int:
+def carregar_bronze(cliente: bigquery.Client, config: Config, mes: date, caminho: str | None = None) -> int:
     """Parquet do mês no GCS -> bronze.yellow_trips_AAAAMM, no schema original.
 
-    WRITE_TRUNCATE: rodar de novo substitui a tabela (dados e schema). Devolve as linhas carregadas.
+    `caminho` é o objeto a carregar (por padrão, o original em raw/; nos meses com coluna vazia, a
+    cópia de carga). WRITE_TRUNCATE: rodar de novo substitui a tabela (dados e schema). Devolve as
+    linhas carregadas.
     """
     destino = nome_tabela(config, config.dataset_bronze, tabela_bronze(mes))
     job_config = bigquery.LoadJobConfig(
@@ -154,7 +156,7 @@ def carregar_bronze(cliente: bigquery.Client, config: Config, mes: date) -> int:
         create_disposition=bigquery.CreateDisposition.CREATE_IF_NEEDED,
     )
     job = cliente.load_table_from_uri(
-        uri_gcs(config.bucket, caminho_raw(mes)), destino, job_config=job_config, location=config.localizacao
+        uri_gcs(config.bucket, caminho or caminho_raw(mes)), destino, job_config=job_config, location=config.localizacao
     )
     job.result()
     remover_expiracao(cliente, destino)

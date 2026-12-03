@@ -11,12 +11,17 @@ O bronze guarda os dados como vieram da TLC, sem corrigir nada, mais as tabelas 
 
 ## `yellow_trips_AAAAMM` (uma tabela por mês)
 
-- É uma cópia fiel do Parquet de `gs://diego-nyc-taxi/raw/ano=AAAA/mes=MM/`, no **schema original**: sem renomear nem converter, e sem partição.
+- É uma cópia fiel do Parquet de `gs://diego-nyc-taxi/raw/ano=AAAA/mes=MM/`, no **schema original**: sem renomear nem converter, e sem partição. A única exceção são as colunas vazias sem tipo (abaixo).
 - Não tem DDL, porque o schema vem do próprio arquivo. Cada mês pode ter uma versão diferente (ver [`diferencas.md`](diferencas.md)), e por isso há uma tabela por mês.
 - Depois de cada load, a ingestão remove a expiração da tabela (equivale a `ALTER TABLE ... SET OPTIONS (expiration_timestamp = NULL)`) e confere. Se a expiração continuar, o mês falha.
 - Colunas que a silver não conhece (ex.: `request_source`, a partir de 2026-06) continuam aqui. A silver as ignora e registra um aviso em `log_execucoes.avisos`.
 - **Primeira carga real:** 2022-01, rodada duas vezes para conferir que nada duplica.
-- **Validação pendente, fora da entrega:** quase todos os meses de 2011 a 2020 têm colunas inteiras vazias, com tipo Arrow `null` (ex.: `congestion_surcharge` e `airport_fee` em 2015-01). Ainda não sabemos se o load job do BigQuery aceita essas colunas. Validar com 2015-01 antes de carregar um mês desses. Os meses da entrega (2022) e das demonstrações (2011-01, 2026-06) não têm colunas desse tipo.
+- **Colunas vazias sem tipo (#3):** 114 dos 189 meses catalogados (versões v2 a v6, entre 2011-02 e 2020-10, como 2015-01 e 2019-01) trazem `airport_fee`, `congestion_surcharge` ou `improvement_surcharge` inteiras vazias, com tipo Arrow `null`.
+  - **Por que não carregar direto:** no Parquet, `null` é `INT32` com tipo lógico `Null`, combinação que a [tabela de conversões do BigQuery](https://docs.cloud.google.com/bigquery/docs/loading-data-cloud-storage-parquet#type_conversions) não lista ("Other combinations of Parquet types and converted types are not supported"). O BigQuery pode aceitar, mas a ingestão não depende disso.
+  - **O que a ingestão faz** (`ingestion/copia_carga.py`): nesses meses, o load lê uma cópia em que a coluna vazia vira `INT32` comum, o tipo físico que ela já tem. No bronze, a coluna aparece como `INT64`, toda `NULL`, com o nome e a posição originais. Nada mais muda.
+  - **O original fica intacto** em `raw/`, e é ele que o catálogo descreve (com o tipo `null`). A cópia fica em `gs://diego-nyc-taxi/carga/ano=AAAA/mes=MM/` só durante o load e depois é apagada.
+  - **Os outros meses** (2022 inclusive) são carregados direto do original, como antes. A correção não muda o schema da silver nem do gold e não pede reconstrução de nenhuma tabela.
+  - **Custo no job:** no maior mês (2012-03, 16,1 milhões de linhas), cerca de 1 min e 700 MiB de memória, dentro do limite de 1 GiB.
 - A silver é gerada a partir daqui por [`ingestion/silver_sql.py`](../../ingestion/silver_sql.py).
 
 ## `catalogo_schemas`
