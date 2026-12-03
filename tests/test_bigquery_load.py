@@ -12,7 +12,7 @@ from ingestion import bigquery_load as bl
 from ingestion.config import Config
 from ingestion.gold_sql import COLUNAS_GOLD, TABELAS_CONSUMO
 from ingestion.log import ResultadoMes, Status
-from ingestion.parametros_gold import valores_sql, valores_sql_de_um_mes
+from ingestion.parametros_gold import PARAMETROS_GOLD, valores_sql
 from ingestion.schema_catalog import Coluna, EntradaCatalogo, gravar_csv
 
 CONFIG = Config(
@@ -147,6 +147,7 @@ def test_reconstruir_gold_com_teto_maior():
 
 GOLD = "p.go.agg_corridas_dia"
 JAN, FEV = date(2022, 1, 1), date(2022, 2, 1)
+OUTRA_REGRA = valores_sql({**PARAMETROS_GOLD, "regra_duracao_min_segundos": 61})["gold_parametros"]
 
 
 def _gold(colunas=COLUNAS_GOLD, labels=None):
@@ -164,18 +165,20 @@ def test_atualizar_gold_roda_so_o_incremental_dos_meses():
     assert job_config.maximum_bytes_billed == bl.TETO_BYTES_GOLD and local == "us-central1"
 
 
-def test_atualizar_gold_pula_meses_fora_do_periodo(caplog):
-    caplog.set_level("INFO", logger="ingestion")
+def test_atualizar_gold_aceita_qualquer_mes_do_escopo():
     cliente = ClienteFalso()
     cliente.tabelas[GOLD] = _gold()
-    assert bl.atualizar_gold(cliente, CONFIG, [date(2011, 1, 1), JAN, date(2026, 6, 1)]) == [JAN]
-    assert "2011-01, 2026-06" in caplog.text
-    assert "2011" not in cliente.consultas[0][0] and "2026" not in cliente.consultas[0][0]
+    meses = [date(2011, 1, 1), date(2019, 1, 1), JAN, date(2026, 6, 1)]
+    assert bl.atualizar_gold(cliente, CONFIG, meses) == meses
+    [(sql, _, _)] = cliente.consultas
+    assert sql.count("IN (DATE '2011-01-01', DATE '2019-01-01', DATE '2022-01-01', DATE '2026-06-01')") == 2
 
 
-def test_atualizar_gold_sem_mes_no_periodo_nao_consulta():
+@pytest.mark.parametrize("meses", [[], [date(2010, 12, 1)], [JAN, date(2009, 1, 1)]])
+def test_atualizar_gold_recusa_lista_vazia_e_2009_2010_sem_consultar(meses):
     cliente = ClienteFalso()
-    assert bl.atualizar_gold(cliente, CONFIG, [date(2026, 6, 1)]) == []
+    with pytest.raises(ValueError):
+        bl.atualizar_gold(cliente, CONFIG, meses)
     assert cliente.consultas == [] and cliente.tabelas == {}
 
 
@@ -184,9 +187,9 @@ def test_atualizar_gold_sem_mes_no_periodo_nao_consulta():
     [
         (_gold(colunas=COLUNAS_GOLD[1:]), r"outro schema \(\['mes_referencia'\]\)"),  # gold antigo, sem mês
         (_gold(colunas=COLUNAS_GOLD[::-1]), "ordem diferente"),
-        (_gold(labels={}), "outro período ou outra regra"),
-        (_gold(labels={"parametros": "000000000000"}), "outro período ou outra regra"),
-        (_gold(labels={"parametros": valores_sql_de_um_mes(JAN)["gold_parametros"]}), "outro período"),  # --gold-mes
+        (_gold(labels={}), "outra regra"),
+        (_gold(labels={"parametros": "225c0b6e16f7"}), "outra regra"),  # label antigo, antes da migração
+        (_gold(labels={"parametros": OUTRA_REGRA}), "outra regra"),
     ],
 )
 def test_atualizar_gold_recusa_tabela_incompativel_sem_escrever(tabela, mensagem):
@@ -225,9 +228,9 @@ def test_atualizar_consumo_troca_as_quatro_tabelas_na_ordem():
         assert job_config.maximum_bytes_billed == bl.TETO_BYTES_PADRAO and local == "us-central1"
 
 
-def test_atualizar_consumo_recusa_gold_parcial():
+def test_atualizar_consumo_recusa_gold_com_outra_regra():
     cliente = ClienteFalso()
-    cliente.tabelas[GOLD] = _gold(labels={"parametros": valores_sql_de_um_mes(JAN)["gold_parametros"]})
+    cliente.tabelas[GOLD] = _gold(labels={"parametros": OUTRA_REGRA})
     with pytest.raises(bl.GoldIncompativel):
         bl.atualizar_consumo(cliente, CONFIG)
     assert cliente.consultas == []
@@ -237,7 +240,8 @@ def test_atualizar_consumo_recusa_gold_parcial():
     ("argv", "codigo", "consultas"),
     [
         (["--atualizar-gold", "2022-01"], 0, 1 + len(TABELAS_CONSUMO)),  # o consumo não fica defasado
-        (["--atualizar-gold", "2026-06"], 1, 0),
+        (["--atualizar-gold", "2019-01", "2026-06"], 0, 1 + len(TABELAS_CONSUMO)),
+        (["--atualizar-gold", "2010-12"], 1, 0),
         (["--atualizar-consumo"], 0, len(TABELAS_CONSUMO)),
     ],
 )

@@ -197,7 +197,7 @@ def bq_falso(monkeypatch):
             raise RuntimeError("gold falhou")
         if "gold incompatível" in estado["falhar"]:
             raise m.bq.GoldIncompativel("reconstrua com --gold-completo")
-        return m.separar_meses(meses)[0]  # como a função real: só os meses do período
+        return meses
 
     monkeypatch.setattr(m.bq, "atualizar_gold", atualizar_gold)
     monkeypatch.setattr(m.bq, "atualizar_consumo", etapa("consumo"))
@@ -221,7 +221,7 @@ def test_fluxo_completo_no_bigquery(ambiente, falsos, bq_falso):
         "versoes", "zonas",
         "catalogo", "bronze", "silver", "contagem",
         "catalogo", "bronze", "silver", "contagem",
-        "gold",
+        "gold", "consumo",
     ]
     assert [(r.status, r.linhas_arquivo, r.linhas_bronze, r.linhas_silver, r.linhas_descartadas) for r in bq_falso["logs"]] == [
         (Status.SUCESSO, 3, 3, 3, 1),
@@ -289,9 +289,17 @@ def test_consumo_nao_roda_sem_gold_novo(ambiente, falsos, bq_falso, argv, falhar
     assert "consumo" not in _nomes(bq_falso["chamadas"])
 
 
-def test_consumo_nao_roda_se_o_mes_esta_fora_do_periodo_do_gold(ambiente, falsos, bq_falso):
-    assert m.main(["--start", "2026-06", "--end", "2026-06"]) == 0
-    assert "consumo" not in _nomes(bq_falso["chamadas"])
+@pytest.mark.parametrize("mes", ["2011-01", "2019-01", "2026-06"])
+def test_mes_fora_de_2022_entra_no_gold_e_no_consumo(ambiente, falsos, bq_falso, mes):
+    assert m.main(["--start", mes, "--end", mes]) == 0
+    assert bq_falso["chamadas"][-2:] == [("gold", mes), ("consumo",)]
+
+
+@pytest.mark.parametrize("mes", ["2009-01", "2010-12"])
+def test_2009_e_2010_continuam_recusados(ambiente, falsos, bq_falso, mes):
+    with pytest.raises(SystemExit) as saida:
+        m.main(["--start", mes, "--end", mes])
+    assert saida.value.code == 2 and bq_falso["chamadas"] == []
 
 
 def test_falha_no_consumo_sai_com_erro(ambiente, falsos, bq_falso):
@@ -303,7 +311,7 @@ def test_falha_no_consumo_sai_com_erro(ambiente, falsos, bq_falso):
 @pytest.mark.parametrize(
     ("argv", "listado"),
     [(["--start", "2022-01", "--end", "2022-01"], True), (["--start", "2022-01", "--end", "2022-01", "--skip-gold"], False),
-     (["--start", "2026-06", "--end", "2026-06"], False)],
+     (["--start", "2026-06", "--end", "2026-06"], True)],
 )
 def test_dry_run_lista_o_consumo(ambiente, falsos, caplog, argv, listado):
     caplog.set_level("INFO", logger="ingestion")
@@ -341,8 +349,8 @@ def test_gold_completo_nao_combina_com_skip(pular):
     ("argv", "esperado"),
     [
         (["--start", "2022-01", "--end", "2022-02"], "agg_corridas_dia (DELETE + INSERT de 2022-01, 2022-02)"),
-        (["--start", "2022-12", "--end", "2023-01"], "agg_corridas_dia (DELETE + INSERT de 2022-12)"),
-        (["--start", "2026-06", "--end", "2026-06"], "agg_corridas_dia (sem mudança: meses fora do período)"),
+        (["--start", "2022-12", "--end", "2023-01"], "agg_corridas_dia (DELETE + INSERT de 2022-12, 2023-01)"),
+        (["--start", "2026-06", "--end", "2026-06"], "agg_corridas_dia (DELETE + INSERT de 2026-06)"),
         (["--start", "2022-01", "--end", "2022-01", "--gold-completo"], "agg_corridas_dia (CREATE OR REPLACE da tabela inteira)"),
     ],
 )

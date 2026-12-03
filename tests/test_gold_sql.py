@@ -9,7 +9,7 @@ from ingestion import gold_sql as gs
 from ingestion.sql import renderizar
 
 VALORES = {"project": "p", "bronze": "b", "silver": "s", "gold": "g"}
-JAN, FEV, DEZ = date(2022, 1, 1), date(2022, 2, 1), date(2022, 12, 1)
+JAN, FEV = date(2022, 1, 1), date(2022, 2, 1)
 GOLD = "transformations/gold/agg_corridas_dia.sql"
 
 
@@ -54,7 +54,8 @@ def test_select_incremental_so_muda_o_filtro_em_relacao_ao_completo():
     # Mesma regra, mesmas medidas e mesmo grão: só o filtro de meses difere.
     completo = "WITH\n" + gs.sql_completo().split("\nAS\nWITH\n")[1].rstrip().removesuffix(";")
     incremental = gs.gerar_select([JAN])
-    assert incremental.replace("mes_referencia IN (DATE '2022-01-01')", gs.FILTRO_PERIODO) == completo
+    assert incremental.replace("    WHERE mes_referencia IN (DATE '2022-01-01')\n", "") == completo
+    assert incremental != completo
 
 
 def test_mes_do_arquivo_esta_no_grao():
@@ -62,16 +63,17 @@ def test_mes_do_arquivo_esta_no_grao():
     assert gs.gerar_select([JAN]).endswith("GROUP BY mes_referencia, dia, payment_type, do_location_id")
 
 
-def test_separar_meses():
-    fora = [date(2011, 1, 1), date(2021, 12, 1), date(2023, 1, 1), date(2026, 6, 1)]
-    assert gs.separar_meses([*fora, DEZ, JAN, JAN]) == ([JAN, DEZ], fora)
+@pytest.mark.parametrize("mes", [date(2011, 1, 1), date(2019, 1, 1), date(2021, 12, 1), date(2026, 6, 1)])
+def test_aceita_qualquer_mes_do_escopo(mes):
+    sql = _corpo(renderizar(gs.gerar_sql_incremental([JAN, mes]), VALORES))
+    assert sql.count(f"DATE '{mes.isoformat()}'") == sql.count("DATE '2022-01-01'") == 2
 
 
 @pytest.mark.parametrize(
     ("meses", "mensagem"),
     [
-        ([date(2026, 6, 1)], "fora do período do gold: 2026-06"),
-        ([JAN, date(2011, 1, 1)], "fora do período do gold: 2011-01"),
+        ([date(2010, 12, 1)], "fora do escopo"),
+        ([JAN, date(2009, 1, 1)], "2009-01 está fora do escopo"),
         ([], "nenhum mês"),
         ([date(2022, 1, 15)], "1º dia"),
     ],
@@ -82,7 +84,7 @@ def test_meses_recusados(gerar, meses, mensagem):
         gerar(meses)
 
 
-@pytest.mark.parametrize("troca", [("\nAS\nWITH\n", "\nAS WITH\n"), (gs.FILTRO_PERIODO, "TRUE")])
+@pytest.mark.parametrize("troca", [("\nAS\nWITH\n", "\nAS WITH\n"), (gs.ORIGEM_SILVER, gs.ORIGEM_SILVER.rstrip() + " AS t\n")])
 def test_sql_com_outra_forma_e_recusado(monkeypatch, tmp_path, troca):
     arquivo = tmp_path / "agg.sql"
     arquivo.write_text(gs.sql_completo().replace(*troca), encoding="utf-8")
@@ -100,4 +102,4 @@ def test_cli(monkeypatch, capsys):
     saida = capsys.readouterr().out
     assert saida.startswith("WITH\n") and "DELETE" not in saida
     with pytest.raises(SystemExit):
-        gs.main(["--mes", "2026-06"])
+        gs.main(["--mes", "2010-12"])

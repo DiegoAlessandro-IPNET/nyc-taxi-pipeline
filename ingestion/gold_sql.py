@@ -1,12 +1,12 @@
 """SQL do gold: carga incremental de agg_corridas_dia e tabelas de consumo.
 
 Fonte única: transformations/gold/agg_corridas_dia.sql (a reconstrução completa). O
-incremental usa o mesmo SELECT, com o filtro de período trocado pela lista de meses:
+incremental usa o mesmo SELECT, restrito aos meses carregados:
   DELETE das linhas dos meses + INSERT a partir da silver, numa transação.
-Rodar de novo não duplica. Um mês fora do período do gold (parametros_gold.py) é recusado.
+Rodar de novo não duplica. O gold aceita qualquer mês do escopo do pipeline (2011-01 em diante).
 
 As tabelas de consumo (transformations/gold/consumo/, uma por consulta obrigatória) são
-CREATE OR REPLACE que leem só agg_corridas_dia.
+CREATE OR REPLACE que leem só agg_corridas_dia, com uma linha por dia e sem filtro de período.
 
 Uso (imprime o SQL pronto, para conferir ou estimar os bytes):
     python -m ingestion.gold_sql --mes 2022-01 [--mes 2022-02]
@@ -23,8 +23,7 @@ from datetime import date
 from pathlib import Path
 
 from ingestion.cli import arg_mes
-from ingestion.meses import formatar_mes
-from ingestion.parametros_gold import PARAMETROS_GOLD
+from ingestion.meses import formatar_mes, validar_escopo
 from ingestion.sql import renderizar, valores_do_ambiente
 
 SQL_GOLD = Path(__file__).resolve().parents[1] / "transformations/gold/agg_corridas_dia.sql"
@@ -43,7 +42,7 @@ COLUNAS_GOLD = (
     "falha_origem", "falha_destino",
 )
 
-FILTRO_PERIODO = "mes_referencia BETWEEN DATE '${gold_mes_inicio}' AND DATE '${gold_mes_fim}'"
+ORIGEM_SILVER = "FROM `${project}.${silver}.yellow_trips`\n"
 _INICIO_SELECT = "\nAS\nWITH\n"
 
 
@@ -61,36 +60,30 @@ def sql_consumo(tabela: str) -> str:
     return (PASTA_CONSUMO / f"{tabela}.sql").read_text(encoding="utf-8")
 
 
-def separar_meses(meses: Iterable[date]) -> tuple[list[date], list[date]]:
-    """(meses no período do gold, meses fora dele), ordenados e sem repetição."""
-    inicio, fim = PARAMETROS_GOLD["gold_mes_inicio"], PARAMETROS_GOLD["gold_mes_fim"]
-    unicos = sorted(set(meses))
-    return [m for m in unicos if inicio <= m <= fim], [m for m in unicos if not inicio <= m <= fim]
-
-
 def _filtro_meses(meses: list[date]) -> str:
     return f"mes_referencia IN ({', '.join(f"DATE '{m.isoformat()}'" for m in meses)})"
 
 
 def _validar_meses(meses: Iterable[date]) -> list[date]:
-    dentro, fora = separar_meses(meses)
-    if fora:
-        raise ValueError(f"fora do período do gold: {', '.join(map(formatar_mes, fora))}")
-    if not dentro:
+    """Ordenados e sem repetição; recusa lista vazia, 2009-2010 e data que não é o 1º dia do mês."""
+    unicos = sorted(set(meses))
+    if not unicos:
         raise ValueError("nenhum mês para atualizar no gold")
-    if any(m.day != 1 for m in dentro):
+    if any(m.day != 1 for m in unicos):
         raise ValueError("o mês deve ser o 1º dia (mes_referencia)")
-    return dentro
+    validar_escopo(unicos[0])
+    return unicos
 
 
 def gerar_select(meses: Iterable[date]) -> str:
     """O SELECT da reconstrução completa, restrito aos meses (sem ponto e vírgula no fim)."""
     meses = _validar_meses(meses)
     sql = sql_completo()
-    if sql.count(_INICIO_SELECT) != 1 or sql.count(FILTRO_PERIODO) != 1:
-        raise SqlGoldInesperado(f"{SQL_GOLD.name}: esperado um 'AS / WITH' e um filtro de período")
+    if sql.count(_INICIO_SELECT) != 1 or sql.count(ORIGEM_SILVER) != 1:
+        raise SqlGoldInesperado(f"{SQL_GOLD.name}: esperado um 'AS / WITH' e uma leitura da silver")
     select = "WITH\n" + sql.split(_INICIO_SELECT, 1)[1]
-    return select.replace(FILTRO_PERIODO, _filtro_meses(meses)).rstrip().removesuffix(";")
+    com_filtro = f"{ORIGEM_SILVER}    WHERE {_filtro_meses(meses)}\n"
+    return select.replace(ORIGEM_SILVER, com_filtro).rstrip().removesuffix(";")
 
 
 def gerar_sql_incremental(meses: Iterable[date]) -> str:

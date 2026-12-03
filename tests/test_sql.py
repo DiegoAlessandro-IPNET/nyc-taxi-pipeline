@@ -31,12 +31,18 @@ def test_arquivos_sql_renderizam_sem_sobra(arquivo):
 @pytest.mark.parametrize(
     ("opcoes", "periodo"),
     [
-        ([], "DATE '2022-01-01' AND DATE '2022-12-01'"),
-        (["--gold-mes", "2022-03"], "DATE '2022-03-01' AND DATE '2022-03-01'"),
+        ([], "DATE '2022-01-01' AND DATE '2022-12-31'"),
+        (["--periodo", "2019-01", "2019-02"], "DATE '2019-01-01' AND DATE '2019-02-28'"),
     ],
 )
-def test_cli_periodo_do_gold(opcoes, periodo, monkeypatch, capsys):
+def test_cli_periodo_das_consultas(opcoes, periodo, monkeypatch, capsys):
     for variavel in ("GCP_PROJECT_ID", "BQ_DATASET_SILVER", "BQ_DATASET_GOLD"):
         monkeypatch.setenv(variavel, "x")
-    assert main([str(RAIZ / "transformations/gold/agg_corridas_dia.sql"), *opcoes]) == 0
-    assert f"mes_referencia BETWEEN {periodo}" in capsys.readouterr().out
+    assert main([str(RAIZ / "transformations/queries/q4_corridas_invalidas.sql"), *opcoes]) == 0
+    assert f"data_referencia BETWEEN {periodo}" in capsys.readouterr().out
+
+
+def test_cli_periodo_invertido(capsys):
+    with pytest.raises(SystemExit):
+        main([str(RAIZ / "transformations/queries/q4_corridas_invalidas.sql"), "--periodo", "2022-02", "2022-01"])
+    assert "início depois do fim" in capsys.readouterr().err

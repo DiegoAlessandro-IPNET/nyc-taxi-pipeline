@@ -1,5 +1,5 @@
 -- Q4 direto na silver (referência para o teste do gold; mesma pergunta de ../q4_corridas_invalidas.sql).
--- Lê os mesmos meses que o gold (período da entrega, ingestion/parametros_gold.py).
+-- Mesmo período da consulta: meses inteiros, por mes_referencia (consulta_inicio e consulta_fim).
 -- As seis condições são as mesmas do gold (tests/test_gold.py confere o texto).
 WITH
   falhas AS (
@@ -11,7 +11,7 @@ WITH
       NOT COALESCE(pu_location_id BETWEEN ${regra_location_id_min} AND ${regra_location_id_max}, FALSE) AS falha_origem,
       NOT COALESCE(do_location_id BETWEEN ${regra_location_id_min} AND ${regra_location_id_max}, FALSE) AS falha_destino
     FROM `${project}.${silver}.yellow_trips`
-    WHERE mes_referencia BETWEEN DATE '${gold_mes_inicio}' AND DATE '${gold_mes_fim}'
+    WHERE mes_referencia BETWEEN DATE '${consulta_inicio}' AND DATE '${consulta_fim}'
   )
 SELECT
   COUNTIF(falha_distancia OR falha_valor OR falha_ordem OR falha_duracao OR falha_origem OR falha_destino) AS corridas_invalidas,
