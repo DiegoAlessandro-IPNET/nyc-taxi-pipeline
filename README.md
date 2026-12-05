@@ -111,7 +111,7 @@ scripts/deploy.sh deploy              # build + push + update do job
 scripts/deploy.sh execute 2022-01 2022-01
 ```
 
-O agendamento mensal (todo dia 5, às 06:00 de Brasília) é criado pelo owner do projeto no Cloud Scheduler. O comando e as permissões estão em [`scheduling/README.md`](scheduling/README.md).
+O agendamento mensal (todo dia 5, às 06:00 de Brasília) está **pendente com o owner do projeto**, que cria o job no Cloud Scheduler. O comando e as permissões estão em [`scheduling/README.md`](scheduling/README.md). Até lá, o job é executado manualmente.
 
 ## Consultas e regra de corrida válida
 
@@ -139,6 +139,7 @@ O Looker lê só as quatro tabelas de consumo de `diego_gold`, com um controle d
 
 - **2009 e 2010** não são processados (outro layout).
 - **Teto de 10 GB por consulta do gold:** reconstruir anos inteiros de 2011 a 2015 numa execução não cabe; mês a mês, sim. O gold em blocos está previsto para a 1.1.0.
+- **Agendamento** pendente com o owner do projeto (Cloud Scheduler).
 - **CI** com GitHub Actions rodando os testes está prevista para a 1.1.0.
 
 ## Versões
