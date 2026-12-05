@@ -1,8 +1,10 @@
 # Changelog
 
-Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versões em [SemVer](https://semver.org/lang/pt-BR/). Cada versão tem uma tag no Git e a mesma tag na imagem do Cloud Run Job (`us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline`).
 
-## [Não lançado]
+## [1.0.0] - 2026-12-05
+
+Versão entregue na revisão de 03/12: o pipeline processa qualquer mês de 2011 em diante até o gold, e o dashboard do Looker Studio lê qualquer período carregado. O código é o que roda no Cloud Run Job (imagem `ad178fce207c`).
 
 ### Adicionado
 - O gold aceita qualquer mês de 2011-01 em diante, e o dashboard, qualquer período carregado. 2009 e 2010 continuam recusados. (#1)
@@ -25,3 +27,23 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 ### Removido
 - Período fixo de 2022 no gold (`gold_mes_inicio`, `gold_mes_fim`) e a opção `--gold-mes` de `ingestion.sql`. (#1)
 - Colunas `dia`, `posicao`, `media_trip_distance` e `ticket_medio` das tabelas de consumo. (#1)
+
+## [0.9.0] - 2026-12-02
+
+Pipeline completo no Cloud Run Job, ainda sem o dashboard. O período do gold é fixo em 2022.
+
+### Adicionado
+- Catálogo dos schemas dos Parquet da TLC de 2011-01 a 2026-09 (`catalogo_schemas`), com as diferenças entre versões e as colunas por período em `docs/schema/diferencas.md`.
+- Download dos arquivos mensais da TLC e envio ao Cloud Storage em `raw/`, só para meses de 2011 em diante. A ingestão distingue mês ainda não publicado de bloqueio da CDN da TLC.
+- DDLs do bronze e da silver, e gerador do SQL bronze → silver tolerante às diferenças de schema.
+- Carga no BigQuery, ligada ao `ingestion/main.py`: bronze (uma tabela por mês), zonas, catálogo, silver, `log_execucoes` (uma linha por mês) e gold.
+- Gold `agg_corridas_dia`, com `mes_referencia` no grão e a contagem de corridas inválidas pela regra do enunciado (duração de 60 a 10.800 s).
+- Gold incremental: atualiza só os meses carregados (DELETE + INSERT); `--gold-completo` reconstrói tudo. O label `parametros` registra o período e a regra.
+- Consultas obrigatórias Q2, Q3, Q4 e Q6 sobre o gold, e as tabelas de consumo `agg_q2_um_dia`, `agg_q3_por_pagamento`, `agg_q4_corridas_invalidas` e `agg_q6_destinos`, refeitas depois do gold.
+- `--gold-mes` em `ingestion.sql`: monta e testa o gold com um mês só, para poupar cota.
+- Teste no BigQuery que compara as consultas do gold com a silver.
+- `ingestion/Dockerfile`, `.dockerignore` e `scripts/deploy.sh` (build, push, update e execução do Cloud Run Job, com a imagem marcada pelo commit).
+- Agendamento documentado em `scheduling/README.md`, com o comando do Cloud Scheduler para o owner do projeto.
+
+[1.0.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v0.9.0...v1.0.0
+[0.9.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v0.9.0
