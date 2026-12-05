@@ -81,3 +81,7 @@ Criar na fonte de dados (**Adicionar um campo**), para valer em todos os gráfic
 | Q6 | Upper East Side North 1.695.273; Upper East Side South 1.613.062; Midtown Center 1.447.852; Murray Hill 1.167.949; Times Sq/Theatre District 1.167.077 |
 
 Os números não podem mudar quando outros meses forem carregados. A lista completa está em [`docs/schema/gold_agg_corridas_dia.md`](docs/schema/gold_agg_corridas_dia.md#tamanho-e-resultados-montado-em-02122026).
+
+## Uso de IA
+
+O desenvolvimento contou com o apoio do Claude Code (Anthropic) para pesquisa, revisão e escrita de código e documentação. As decisões de arquitetura, a validação dos resultados e os commits são do autor.
