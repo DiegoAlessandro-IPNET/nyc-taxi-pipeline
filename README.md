@@ -39,7 +39,7 @@ Looker Studio  (período escolhido no relatório)
 | Bucket | `diego-nyc-taxi` |
 | Datasets | `diego_bronze`, `diego_silver`, `diego_gold` |
 | Cloud Run Job | `diego-nyc-taxi-pipeline` (1 GiB, 1 h, sem novas tentativas) |
-| Imagem | `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline:<commit ou versão>` |
+| Imagem em uso | `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline:v1.0.0` (mesma imagem de `:ad178fce207c`) |
 | Conta de serviço | `diego-nyc-taxi-pipeline@lab-da-academy.iam.gserviceaccount.com` |
 
 Cada etapa é idempotente: rodar o mesmo mês de novo substitui o que havia, sem duplicar. Cada execução grava uma linha por mês em `diego_bronze.log_execucoes`, também em caso de falha.
@@ -103,7 +103,12 @@ RODAR_TESTES_BIGQUERY=1 pytest -m bigquery   # consulta o BigQuery de verdade (g
 
 ## Deploy e agendamento
 
-A imagem é construída localmente e enviada ao Artifact Registry com a tag do commit; cada versão recebe também a tag `vX.Y.Z`.
+A imagem é construída localmente e enviada ao Artifact Registry com a tag do commit (12 caracteres). Ao fechar uma versão, a mesma imagem recebe também a tag da versão, sem novo build:
+
+```bash
+IMG=us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline
+gcloud artifacts docker tags add $IMG:ad178fce207c $IMG:v1.0.0
+```
 
 ```bash
 DRY_RUN=1 scripts/deploy.sh deploy    # só mostra os comandos
