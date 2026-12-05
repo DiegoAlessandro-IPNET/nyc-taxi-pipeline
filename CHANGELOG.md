@@ -2,8 +2,6 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versões em [SemVer](https://semver.org/lang/pt-BR/). Cada versão tem uma tag no Git e a mesma tag na imagem do Cloud Run Job (`us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline`).
 
-## [Não lançado]
-
 ## [1.0.0] - 2026-12-05
 
 Versão entregue na revisão de 03/12: o pipeline processa qualquer mês de 2011 em diante até o gold, e o dashboard do Looker Studio lê qualquer período carregado. O código é o que roda no Cloud Run Job (imagem `ad178fce207c`).
@@ -47,6 +45,5 @@ Pipeline completo no Cloud Run Job, ainda sem o dashboard. O período do gold é
 - `ingestion/Dockerfile`, `.dockerignore` e `scripts/deploy.sh` (build, push, update e execução do Cloud Run Job, com a imagem marcada pelo commit).
 - Agendamento documentado em `scheduling/README.md`, com o comando do Cloud Scheduler para o owner do projeto.
 
-[Não lançado]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v0.9.0
