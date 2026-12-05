@@ -1,6 +1,6 @@
 # NYC Taxi Pipeline
 
-Pipeline de dados de ponta a ponta com as corridas **Yellow Taxi** da TLC (Nova York), feito no lab de Engenharia de Dados da DA Academy. Uma ingestão em Python, executada como Cloud Run Job, baixa os arquivos mensais da TLC, guarda os originais no Cloud Storage e carrega e trata os dados no BigQuery em camadas bronze, silver e gold. Um dashboard no Looker Studio responde às consultas obrigatórias.
+Pipeline de dados de ponta a ponta com as corridas Yellow Taxi da TLC (Nova York), feito no lab-da-academy no GCP. Uma ingestão em Python, executada como Cloud Run Job, baixa os arquivos mensais da TLC, guarda os originais no Cloud Storage e carrega e trata os dados no BigQuery em camadas bronze, silver e gold. Um dashboard no Looker Studio responde às consultas obrigatórias.
 
 - **Período:** qualquer mês de **2011-01 em diante**, do download até o gold. 2009 e 2010 ficam fora, porque têm outro layout ([escopo](docs/schema/escopo.md)).
 - **Dashboard:** mostra qualquer período carregado, com **2022** como padrão.
