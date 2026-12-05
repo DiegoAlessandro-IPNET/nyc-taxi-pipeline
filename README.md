@@ -1,86 +1,149 @@
-# Lab de Engenharia de Dados
+# NYC Taxi Pipeline
 
-Pipeline de ponta a ponta com os dados Yellow Taxi da TLC (NYC).
+Pipeline de dados de ponta a ponta com as corridas **Yellow Taxi** da TLC (Nova York), feito no lab de Engenharia de Dados da DA Academy. Uma ingestão em Python, executada como Cloud Run Job, baixa os arquivos mensais da TLC, guarda os originais no Cloud Storage e carrega e trata os dados no BigQuery em camadas bronze, silver e gold. Um dashboard no Looker Studio responde às consultas obrigatórias.
 
-1. Baixar os dados com Python
-2. Armazenar os arquivos brutos no Cloud Storage
-3. Carregar e tratar no BigQuery
-4. Agendar a execução
-5. Dashboard no Looker Studio
-6. Documentar e apresentar
+- **Período:** qualquer mês de **2011-01 em diante**, do download até o gold. 2009 e 2010 ficam fora, porque têm outro layout ([escopo](docs/schema/escopo.md)).
+- **Dashboard:** mostra qualquer período carregado, com **2022** como padrão.
+- **Versão atual:** [v1.0.0](https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v1.0.0), entregue na revisão de 03/12/2026 ([CHANGELOG](CHANGELOG.md)).
 
-O pipeline aceita qualquer mês de **2011-01 em diante**, do download até o gold. 2009 e 2010 ficam fora, porque têm outro layout ([`docs/schema/escopo.md`](docs/schema/escopo.md)). O dashboard mostra qualquer período carregado; o padrão da apresentação é **2022**.
+## Arquitetura
+
+```
+Cloud Scheduler (mensal, mês M-2)
+        │
+        ▼
+Cloud Run Job  diego-nyc-taxi-pipeline   (ingestion/, imagem no Artifact Registry)
+        │  baixa o Parquet da TLC e confere o rodapé
+        ▼
+Cloud Storage  gs://diego-nyc-taxi/raw/   (arquivo original, intacto)
+        │  load job
+        ▼
+BigQuery
+  diego_bronze  yellow_trips_AAAAMM (um mês por tabela, schema original),
+                catalogo_schemas, log_execucoes, taxi_zone_lookup
+        │  SQL tolerante a schema (partição do mês)
+  diego_silver  yellow_trips (schema único, particionada por mês)
+        │  DELETE + INSERT só dos meses carregados
+  diego_gold    agg_corridas_dia (agregado por dia)
+        │  CREATE OR REPLACE
+  diego_gold    agg_q2_um_dia, agg_q3_por_pagamento,
+                agg_q4_corridas_invalidas, agg_q6_destinos (tabelas de consumo)
+        │
+        ▼
+Looker Studio  (período escolhido no relatório)
+```
+
+| Recurso | Valor |
+|---|---|
+| Projeto e região | `lab-da-academy`, `us-central1` |
+| Bucket | `diego-nyc-taxi` |
+| Datasets | `diego_bronze`, `diego_silver`, `diego_gold` |
+| Cloud Run Job | `diego-nyc-taxi-pipeline` (1 GiB, 1 h, sem novas tentativas) |
+| Imagem | `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline:<commit ou versão>` |
+| Conta de serviço | `diego-nyc-taxi-pipeline@lab-da-academy.iam.gserviceaccount.com` |
+
+Cada etapa é idempotente: rodar o mesmo mês de novo substitui o que havia, sem duplicar. Cada execução grava uma linha por mês em `diego_bronze.log_execucoes`, também em caso de falha.
+
+## Estrutura do repositório
+
+| Pasta | Conteúdo |
+|---|---|
+| `ingestion/` | Código Python: download, Cloud Storage, carga no BigQuery, geração do SQL da silver e do gold, catálogo de schemas e `Dockerfile` |
+| `transformations/ddl/` | DDLs do bronze e da silver |
+| `transformations/gold/` | SQL do gold e das tabelas de consumo (`consumo/`) |
+| `transformations/queries/` | Consultas Q2, Q3, Q4 e Q6 (e as de referência na silver) |
+| `transformations/validacao/`, `transformations/migracoes/` | Conferência do gold por mês e migrações pontuais |
+| `docs/` | Documentação de cada camada, do escopo e do dashboard |
+| `scheduling/` | Agendamento e permissões do Cloud Run Job |
+| `scripts/deploy.sh` | Build, push, atualização e execução do job |
+| `tests/` | Testes com `pytest` |
+
+## Como rodar
+
+Requisitos: Python 3.12, credenciais do Google Cloud (`gcloud auth application-default login`) e as variáveis de ambiente de [`ingestion/config.py`](ingestion/config.py).
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+
+export GCP_PROJECT_ID=lab-da-academy GCS_BUCKET=diego-nyc-taxi BQ_LOCATION=us-central1 \
+       BQ_DATASET_BRONZE=diego_bronze BQ_DATASET_SILVER=diego_silver BQ_DATASET_GOLD=diego_gold
+
+python -m ingestion.bigquery_load --semear-catalogo          # uma vez, antes da 1ª carga
+python -m ingestion.main --start 2022-01 --end 2022-12      # meses de 2022
+python -m ingestion.main                                    # sem datas: mês M-2
+```
+
+| Opção | O que faz |
+|---|---|
+| `--start AAAA-MM --end AAAA-MM` | Intervalo de meses, inclusivo. Sem eles, o mês M-2 (a TLC publica com cerca de 2 meses de atraso) |
+| `--dry-run` | Só lista o que faria |
+| `--skip-bigquery` | Só baixa e grava no Cloud Storage |
+| `--skip-transform` | Carrega bronze e catálogo, sem silver nem gold |
+| `--skip-gold` | Não atualiza o gold nem as tabelas de consumo |
+| `--gold-completo` | Reconstrói o gold inteiro a partir da silver, em vez de trocar só os meses carregados |
+
+Para refazer só uma parte, sem baixar de novo:
+
+```bash
+python -m ingestion.bigquery_load --atualizar-gold 2022-01 2022-02   # gold desses meses e consumo
+python -m ingestion.bigquery_load --atualizar-consumo                # só as tabelas de consumo
+python -m ingestion.sql transformations/queries/q4_corridas_invalidas.sql --periodo 2022-01 2022-12 \
+  | bq query --use_legacy_sql=false --location=us-central1           # uma consulta obrigatória
+```
+
+## Testes
+
+```bash
+pytest                                       # suíte padrão, sem GCP (SQL do repositório no DuckDB)
+TLC_EPOCAS=<pasta> pytest -m tlc tests/test_pipeline_tlc.py   # Parquet reais de cada época da TLC
+TLC_PARQUET=<pasta> pytest -m tlc tests/test_periodo_tlc.py   # respostas de 2022 com os Parquet reais
+RODAR_TESTES_BIGQUERY=1 pytest -m bigquery   # consulta o BigQuery de verdade (gasta cota)
+```
+
+## Deploy e agendamento
+
+A imagem é construída localmente e enviada ao Artifact Registry com a tag do commit; cada versão recebe também a tag `vX.Y.Z`.
+
+```bash
+DRY_RUN=1 scripts/deploy.sh deploy    # só mostra os comandos
+scripts/deploy.sh deploy              # build + push + update do job
+scripts/deploy.sh execute 2022-01 2022-01
+```
+
+O agendamento mensal (todo dia 5, às 06:00 de Brasília) é criado pelo owner do projeto no Cloud Scheduler. O comando e as permissões estão em [`scheduling/README.md`](scheduling/README.md).
+
+## Consultas e regra de corrida válida
+
+As consultas obrigatórias são Q2 (um dia), Q3 (por forma de pagamento), Q4 (corridas inválidas) e Q6 (destinos). As tabelas de consumo têm uma linha por dia (`data_referencia`) e só somas e contagens; médias, percentuais e rankings são calculados no Looker, depois do filtro de período.
+
+A **corrida válida** segue o enunciado, e só a Q4 usa: `trip_distance > 0`, `total_amount > 0`, dropoff depois do pickup, duração de 60 a 10.800 s, e origem e destino entre 1 e 263. Valor nulo conta como falha. Detalhes, motivos e resultados em [`docs/schema/gold_agg_corridas_dia.md`](docs/schema/gold_agg_corridas_dia.md).
 
 ## Dashboard no Looker Studio
 
-O Looker lê só as quatro tabelas de consumo de `diego_gold`. Elas têm uma linha por dia e só somas e contagens ([detalhes](docs/schema/gold_agg_corridas_dia.md#tabelas-de-consumo)). O período é escolhido no Looker, e as médias, os percentuais e os rankings são calculados lá. Os nomes de menu podem variar um pouco com o idioma da conta.
+O Looker lê só as quatro tabelas de consumo de `diego_gold`, com um controle de período de padrão 2022 e a Q2 numa página própria (15/01/2022). O passo a passo da configuração, os campos calculados e os números de conferência estão em [`docs/looker.md`](docs/looker.md).
 
-### 1. Fontes de dados
+## Documentação
 
-Criar uma fonte BigQuery para cada tabela, em `lab-da-academy` → `diego_gold`:
-
-| Tabela | Pergunta |
+| Documento | Assunto |
 |---|---|
-| `agg_q2_um_dia` | Q2: um dia |
-| `agg_q3_por_pagamento` | Q3: por forma de pagamento |
-| `agg_q4_corridas_invalidas` | Q4: corridas que quebram a regra |
-| `agg_q6_destinos` | Q6: destinos |
+| [`docs/schema/escopo.md`](docs/schema/escopo.md) | Por que 2011 em diante |
+| [`docs/schema/diferencas.md`](docs/schema/diferencas.md) | Diferenças de schema entre as versões da TLC |
+| [`docs/schema/bronze.md`](docs/schema/bronze.md) | Bronze, catálogo, log de execução e carga |
+| [`docs/schema/silver_yellow_trips.md`](docs/schema/silver_yellow_trips.md) | Silver e flag de qualidade |
+| [`docs/schema/gold_agg_corridas_dia.md`](docs/schema/gold_agg_corridas_dia.md) | Gold, regra de corrida válida e tabelas de consumo |
+| [`docs/looker.md`](docs/looker.md) | Configuração do dashboard |
+| [`scheduling/README.md`](scheduling/README.md) | Job, imagem e agendamento |
 
-Em cada fonte:
-- `data_referencia` tem de estar com o tipo **Data**.
-- `payment_type` e `do_location_id` com agregação padrão **Nenhuma**: são códigos, não valores a somar.
-- As demais medidas com agregação padrão **Soma**.
-- Depois de uma carga nova, usar **Atualizar dados** no relatório (o Looker guarda os dados em cache). Se as colunas da tabela mudarem, usar **Atualizar campos** na fonte.
+## Limitações conhecidas e próximos passos
 
-### 2. Controle de período com padrão 2022
+- **2009 e 2010** não são processados (outro layout).
+- **Teto de 10 GB por consulta do gold:** reconstruir anos inteiros de 2011 a 2015 numa execução não cabe; mês a mês, sim. O gold em blocos está previsto para a 1.1.0.
+- **CI** com GitHub Actions rodando os testes está prevista para a 1.1.0.
 
-1. **Adicionar um controle → Controle de período**, no topo da página.
-2. Em **Período padrão**, escolher **Personalizado → Fixo**: **01/01/2022 a 31/12/2022**.
-3. Em cada gráfico da página, conferir que a **Dimensão do período** é `data_referencia` e que o período padrão do gráfico é **Automático**. Um período próprio no gráfico ignora o controle.
+## Versões
 
-Quem abre o relatório vê 2022 e pode escolher qualquer outro período carregado. Um período sem dados carregados aparece vazio.
-
-**Usar sempre `data_referencia`.** Ela é o dia do embarque, ou o 1º dia do mês do arquivo se o embarque tem data fora desse mês (há corridas com data errada na origem). Com ela, 2022 inteiro dá exatamente as respostas da entrega.
-
-**Q2 (um dia):** pôr em uma página separada, com um controle de período próprio e o padrão **Fixo de 15/01/2022 a 15/01/2022**. Na mesma página, o controle de 2022 mudaria o resultado.
-
-### 3. Campos calculados
-
-Criar na fonte de dados (**Adicionar um campo**), para valer em todos os gráficos. A média é sempre soma dividida por contagem **depois** de filtrar: somar ou tirar a média de médias diárias daria outro número.
-
-| Fonte | Campo | Fórmula | Tipo |
-|---|---|---|---|
-| Q2 | Distância média (milhas) | `SUM(soma_trip_distance) / SUM(qtd_trip_distance)` | Número |
-| Q3 | Ticket médio (USD) | `SUM(soma_total_amount) / SUM(qtd_total_amount)` | Moeda (USD) |
-| Q3 | Forma de pagamento | `CASE payment_type WHEN 0 THEN "Flex Fare" WHEN 1 THEN "Cartão de crédito" WHEN 2 THEN "Dinheiro" WHEN 3 THEN "Sem cobrança" WHEN 4 THEN "Disputa" WHEN 5 THEN "Desconhecido" WHEN 6 THEN "Viagem anulada" ELSE "Outro" END` | Texto |
-| Q4 | % inválidas | `SUM(corridas_invalidas) / SUM(corridas)` | Porcentagem |
-| Q4 | % falha de distância | `SUM(falha_distancia) / SUM(corridas)` | Porcentagem |
-| Q4 | % falha de valor, ordem, duração, origem, destino | o mesmo, com `falha_valor`, `falha_ordem`, `falha_duracao`, `falha_origem` e `falha_destino` | Porcentagem |
-| Q6 | Zona de destino | `CONCAT(zona, " (", CAST(do_location_id AS TEXT), ")")` | Texto |
-
-- **Q3, percentual das corridas:** na métrica `corridas`, usar o cálculo de comparação **Porcentagem do total**.
-- **Q4:** uma corrida pode falhar mais de uma condição, então as falhas não somam o total de inválidas.
-- **Q6:** o código entra no nome porque o lookup da TLC repete nomes (Corona é 56 e 57).
-
-### 4. Gráficos e ordem
-
-| Pergunta | Gráfico | Dimensão | Métricas | Ordem |
-|---|---|---|---|---|
-| Q2 | visões gerais | – | `corridas`, `soma_total_amount`, Distância média | – |
-| Q3 | tabela ou barras | Forma de pagamento | `corridas`, `soma_total_amount`, Ticket médio | `corridas`, decrescente |
-| Q4 | visões gerais e barras | – | `corridas_invalidas`, % inválidas, as seis `falha_*` | – |
-| Q6 | barras, **5 barras** | Zona de destino (e `borough`) | `corridas` | `corridas`, decrescente; sem agrupar as demais em "Outros" |
-
-### 5. Conferência com o período em 2022
-
-| Pergunta | Esperado |
-|---|---|
-| Q2, 15/01/2022 | 88.704 corridas; US$ 1.608.275,65; 8,83 milhas |
-| Q3, pagamento 1 | 30.085.763 corridas; US$ 677.125.686,77; ticket médio de US$ 22,51 |
-| Q4 | 1.657.120 inválidas (4,18%); falhas: distância 574.059, valor 262.015, ordem 32.035, duração 593.414, origem 564.258, destino 431.714 |
-| Q6 | Upper East Side North 1.695.273; Upper East Side South 1.613.062; Midtown Center 1.447.852; Murray Hill 1.167.949; Times Sq/Theatre District 1.167.077 |
-
-Os números não podem mudar quando outros meses forem carregados. A lista completa está em [`docs/schema/gold_agg_corridas_dia.md`](docs/schema/gold_agg_corridas_dia.md#tamanho-e-resultados-montado-em-02122026).
+Versões em [SemVer](https://semver.org/lang/pt-BR/), com tag no Git e na imagem do job. Histórico no [CHANGELOG](CHANGELOG.md) e nas [releases](https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases).
 
 ## Uso de IA
 
