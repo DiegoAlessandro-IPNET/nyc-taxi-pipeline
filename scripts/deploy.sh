@@ -9,25 +9,42 @@
 #   scripts/deploy.sh execute [AAAA-MM AAAA-MM]   roda o job (sem meses: M-2) e espera terminar
 #   scripts/deploy.sh deploy                      build + push + update
 #
-# DRY_RUN=1  só mostra os comandos.
-# SIM=1      não pede confirmação (para uso sem terminal).
+# AMBIENTE=nome  lê projeto, região, bucket, datasets, repositório e job de config/<nome>.env
+#                (padrão: lab, o lab-da-academy). Modelo em config/pessoal.env.exemplo.
+# DRY_RUN=1      só mostra os comandos.
+# SIM=1          não pede confirmação (para uso sem terminal).
 #
 # A tag é o commit atual, então build, push e update têm de rodar no mesmo commit.
-# O job, o repositório de imagens e a conta de serviço são do owner: este script não cria
-# recursos nem altera permissões.
+# O job, o repositório de imagens e a conta de serviço já têm de existir: este script não
+# cria recursos nem altera permissões.
 set -euo pipefail
-
-readonly PROJETO=lab-da-academy
-readonly REGIAO=us-central1
-readonly REGISTRO="${REGIAO}-docker.pkg.dev"
-readonly IMAGEM="${REGISTRO}/${PROJETO}/diego-nyc-taxi/pipeline"
-readonly JOB=diego-nyc-taxi-pipeline
-readonly ENV_VARS="GCP_PROJECT_ID=${PROJETO},GCS_BUCKET=diego-nyc-taxi,BQ_DATASET_BRONZE=diego_bronze,BQ_DATASET_SILVER=diego_silver,BQ_DATASET_GOLD=diego_gold,BQ_LOCATION=${REGIAO}"
-readonly NA_IMAGEM=(ingestion transformations/gold requirements.txt .dockerignore)
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 erro() { echo "erro: $*" >&2; exit 1; }
+
+readonly AMBIENTE="${AMBIENTE:-lab}"
+[[ "$AMBIENTE" =~ ^[a-z0-9_-]+$ ]] || erro "AMBIENTE inválido: '${AMBIENTE}' (use letras minúsculas, números, - ou _)"
+readonly ARQUIVO_AMBIENTE="config/${AMBIENTE}.env"
+[[ -f "$ARQUIVO_AMBIENTE" ]] || erro "não existe ${ARQUIVO_AMBIENTE} (modelo em config/pessoal.env.exemplo)"
+
+# Só as variáveis do arquivo de ambiente valem: as já exportadas no terminal são ignoradas.
+readonly VARIAVEIS_AMBIENTE=(GCP_PROJECT_ID GCP_REGION GCS_BUCKET BQ_LOCATION BQ_DATASET_BRONZE
+  BQ_DATASET_SILVER BQ_DATASET_GOLD AR_REPOSITORIO CLOUD_RUN_JOB)
+unset "${VARIAVEIS_AMBIENTE[@]}"
+# shellcheck source=/dev/null
+source "$ARQUIVO_AMBIENTE"
+for variavel in "${VARIAVEIS_AMBIENTE[@]}"; do
+  [[ -n "${!variavel:-}" ]] || erro "${ARQUIVO_AMBIENTE} não define ${variavel}"
+done
+
+readonly PROJETO="$GCP_PROJECT_ID"
+readonly REGIAO="$GCP_REGION"
+readonly REGISTRO="${REGIAO}-docker.pkg.dev"
+readonly IMAGEM="${REGISTRO}/${PROJETO}/${AR_REPOSITORIO}/pipeline"
+readonly JOB="$CLOUD_RUN_JOB"
+readonly ENV_VARS="GCP_PROJECT_ID=${PROJETO},GCS_BUCKET=${GCS_BUCKET},BQ_DATASET_BRONZE=${BQ_DATASET_BRONZE},BQ_DATASET_SILVER=${BQ_DATASET_SILVER},BQ_DATASET_GOLD=${BQ_DATASET_GOLD},BQ_LOCATION=${BQ_LOCATION}"
+readonly NA_IMAGEM=(ingestion transformations/gold requirements.txt .dockerignore)
 
 uso() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 

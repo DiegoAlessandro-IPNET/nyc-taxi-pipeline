@@ -2,6 +2,14 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versões em [SemVer](https://semver.org/lang/pt-BR/). Cada versão tem uma tag no Git e a mesma tag na imagem do Cloud Run Job (`us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline`).
 
+## [Não lançado]
+
+### Adicionado
+- `config/lab.env` e `config/pessoal.env.exemplo`: os nomes dos recursos do GCP de cada ambiente. `AMBIENTE=<nome> scripts/deploy.sh` usa `config/<nome>.env`; sem `AMBIENTE`, continua o lab-da-academy.
+
+### Alterado
+- `scripts/deploy.sh` deixa de ter projeto, região, bucket, datasets, repositório e job fixos no código e os lê do arquivo de ambiente. O comportamento padrão não muda.
+
 ## [1.0.0] - 2026-12-05
 
 Versão entregue na revisão de 03/12: o pipeline processa qualquer mês de 2011 em diante até o gold, e o dashboard do Looker Studio lê qualquer período carregado. O código é o que roda no Cloud Run Job (imagem `ad178fce207c`).

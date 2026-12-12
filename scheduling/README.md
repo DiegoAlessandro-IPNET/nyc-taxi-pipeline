@@ -13,6 +13,7 @@ DRY_RUN=1 scripts/deploy.sh deploy     # só mostra os comandos
 scripts/deploy.sh login                # uma vez
 scripts/deploy.sh deploy               # build + push + update
 scripts/deploy.sh execute 2022-01 2022-01
+AMBIENTE=pessoal scripts/deploy.sh deploy   # outro projeto, com config/pessoal.env
 gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="diego-nyc-taxi-pipeline"' \
   --project=lab-da-academy --limit=50 --format='value(textPayload)'
 ```
