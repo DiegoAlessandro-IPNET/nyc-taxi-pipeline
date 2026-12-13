@@ -60,6 +60,10 @@ gcloud-config/
 *.swp
 *.swo
 
+# Dataform (a CLI grava as credenciais aqui)
+.df-credentials.json
+node_modules/
+
 # Terraform (estado e variáveis locais ficam fora do Git; o .terraform.lock.hcl entra)
 infra/.terraform/
 *.tfstate
