@@ -68,6 +68,9 @@ class DataformLocal:
             motor.trocar(texto)  # silver do mês ou gold incremental (os ASSERT de metadados ficam de fora)
         elif "query" in acao:  # conferência: não pode devolver linhas
             assert motor.rodar(texto) == [], nome
+            # o Dataform grava cada conferência como view: nomes de coluna repetidos são recusados
+            colunas = [d[0] for d in motor.con.description]
+            assert len(colunas) == len(set(colunas)), (nome, colunas)
         else:
             raise AssertionError(f"ação inesperada {nome}: {texto[:200]}")
 

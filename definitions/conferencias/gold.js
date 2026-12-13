@@ -63,7 +63,11 @@ assert("consumo_igual_gold")
       (SELECT SUM(corridas_invalidas) FROM ${ctx.ref("agg_q4_corridas_invalidas")}) AS corridas_invalidas,
       (SELECT SUM(corridas) FROM ${ctx.ref("agg_q6_destinos")}) AS corridas_destino_conhecido
   )
-SELECT *
+SELECT
+  gold.corridas AS gold_corridas, consumo.corridas AS consumo_corridas,
+  gold.corridas_com_pagamento AS gold_com_pagamento, consumo.corridas_com_pagamento AS consumo_com_pagamento,
+  gold.corridas_invalidas AS gold_invalidas, consumo.corridas_invalidas AS consumo_invalidas,
+  gold.corridas_destino_conhecido AS gold_destino_conhecido, consumo.corridas_destino_conhecido AS consumo_destino_conhecido
 FROM gold CROSS JOIN consumo
 WHERE gold.corridas IS DISTINCT FROM consumo.corridas
   OR gold.corridas_com_pagamento IS DISTINCT FROM consumo.corridas_com_pagamento
