@@ -73,6 +73,7 @@ Sem meses e sem `gold_completo`, a ação do gold fica desligada.
    ```bash
    printf '%s' "<token>" | gcloud secrets versions add "$(terraform -chdir=infra output -raw dataform_secret_token)" --data-file=-
    ```
+   O Dataform usa a versão `dataform_token_versao` do secret (padrão `1`). Quando o token vencer, adicione outra versão, aumente a variável no `terraform.tfvars` e rode `terraform apply`.
 4. **Compilar no console.** Abra BigQuery > Dataform > `nyc-taxi`, crie um workspace e confira que compila sem erros. Os nomes do console mudam com frequência; se não achar, procure "Dataform" na busca do console.
 5. **Primeira execução pela máquina local, a partir da branch** (antes do merge):
    ```bash

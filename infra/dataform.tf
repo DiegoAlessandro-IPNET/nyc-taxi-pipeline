@@ -103,9 +103,10 @@ resource "google_dataform_repository" "transformacoes" {
   service_account = google_service_account.dataform.email
 
   git_remote_settings {
-    url                                 = var.dataform_git_url
-    default_branch                      = "main"
-    authentication_token_secret_version = "${google_secret_manager_secret.github_token.id}/versions/latest"
+    url            = var.dataform_git_url
+    default_branch = "main"
+    # versão explícita: a documentação do Dataform mostra só projects/*/secrets/*/versions/<número>
+    authentication_token_secret_version = "${google_secret_manager_secret.github_token.id}/versions/${var.dataform_token_versao}"
   }
 
   depends_on = [google_project_service.apis]

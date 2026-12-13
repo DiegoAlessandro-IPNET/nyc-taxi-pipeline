@@ -103,3 +103,9 @@ variable "motor_transformacao" {
     error_message = "Use python ou dataform."
   }
 }
+
+variable "dataform_token_versao" {
+  description = "Versão do secret do token do GitHub que o Dataform usa. Ao trocar o token (gcloud secrets versions add), aumente e aplique."
+  type        = string
+  default     = "1"
+}
