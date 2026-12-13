@@ -17,6 +17,10 @@ a partir da silver (1ª montagem, ou mudança de regra ou de schema). Se o gold 
 refaz em seguida as tabelas de consumo (Q2, Q3, Q4 e Q6), que leem só o gold. O catálogo do
 BigQuery precisa ter sido semeado antes (python -m ingestion.bigquery_load --semear-catalogo).
 
+Com MOTOR_TRANSFORMACAO=dataform (ingestion/dataform.py), a silver, o gold e o consumo saem
+do Dataform: o job carrega o bronze de todos os meses e, no fim, roda uma invocação do
+Dataform com os meses que deram certo; depois conta a silver de cada mês e grava o log.
+
 Sai com código 1 se algum mês falhar, se o log não for gravado ou se o gold falhar
 (mês indisponível não é falha).
 """
@@ -36,6 +40,7 @@ import pyarrow.parquet as pq
 from google.cloud import bigquery, storage
 
 from ingestion import bigquery_load as bq
+from ingestion import dataform as df
 from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.copia_carga import colunas_vazias, gravar_copia
@@ -80,6 +85,13 @@ class Contexto:
     cliente_bq: bigquery.Client | None = None  # None com --skip-bigquery
     skip_transform: bool = False
     versoes: dict[str, str] = field(default_factory=dict)  # hash -> versão, do catálogo
+    config_dataform: df.ConfigDataform | None = None  # só com MOTOR_TRANSFORMACAO=dataform
+    entradas: dict[date, EntradaCatalogo] = field(default_factory=dict)  # mês -> catálogo, para o Dataform
+
+    @property
+    def usa_dataform(self) -> bool:
+        """Silver, gold e consumo pelo Dataform, no fim da execução."""
+        return self.config_dataform is not None and self.cliente_bq is not None and not self.skip_transform
 
 
 # ---------------------------------------------------------------- etapas
@@ -145,8 +157,16 @@ def carregar_no_bigquery(entrada: EntradaCatalogo, resultado: ResultadoMes, ctx:
     for aviso in gerado.avisos:
         logger.warning("%s: %s", formatar_mes(mes), aviso)
     resultado.registrar_avisos(gerado.avisos)  # antes da silver: ficam no log mesmo se ela falhar
+    if ctx.usa_dataform:
+        ctx.entradas[mes] = entrada  # a silver sai do Dataform, no fim (transformar_com_dataform)
+        return
     bq.transformar_silver(cliente, config, gerado.sql, mes)
-    resultado.linhas_silver, resultado.linhas_descartadas = bq.contar_silver(cliente, config, mes)
+    contar_e_conferir_silver(resultado, ctx)
+
+
+def contar_e_conferir_silver(resultado: ResultadoMes, ctx: Contexto) -> None:
+    mes = resultado.mes_referencia
+    resultado.linhas_silver, resultado.linhas_descartadas = bq.contar_silver(ctx.cliente_bq, ctx.config, mes)
     _conferir("silver", resultado.linhas_silver, "bronze", resultado.linhas_bronze)
 
 
@@ -217,7 +237,50 @@ def atualizar_gold(ctx: Contexto, resultados: list[ResultadoMes], completo: bool
     return False
 
 
-def descrever_plano(meses: list[date], config: Config, args: argparse.Namespace) -> None:
+def transformar_com_dataform(ctx: Contexto, resultados: list[ResultadoMes], com_gold: bool, completo: bool) -> bool:
+    """Silver dos meses que deram certo, gold e consumo numa invocação do Dataform.
+
+    Depois, conta a silver de cada mês e confere com o bronze, como no caminho Python. Um mês
+    cuja ação da silver falhou fica com FALHA; se a invocação inteira falhou (compilação,
+    tempo), todos os meses dela ficam com FALHA. Devolve False se o gold ou o consumo falharam.
+    """
+    carregados = [r for r in resultados if r.status is Status.SUCESSO and r.mes_referencia in ctx.entradas]
+    if not carregados:
+        return True
+    vars_compilacao = df.variaveis(
+        ctx.config, [ctx.entradas[r.mes_referencia] for r in carregados], gold_completo=completo and com_gold
+    )
+    falha_geral: Exception | None = None
+    falhas_por_acao: dict[str, str] = {}
+    try:
+        df.executar(ctx.config, ctx.config_dataform, vars_compilacao, df.tags(com_gold=com_gold))
+    except df.FalhaDataform as erro:
+        logger.error("dataform: %s", erro)
+        falhas_por_acao = erro.acoes
+        falha_geral = None if erro.acoes else erro
+    except Exception as erro:
+        logger.exception("dataform: falha ao executar")
+        falha_geral = erro
+
+    for resultado in carregados:
+        acao = df.nome_acao_silver(resultado.mes_referencia)
+        if falha_geral is not None:
+            resultado.registrar_falha(falha_geral)
+        elif acao in falhas_por_acao:
+            resultado.registrar_falha(df.FalhaDataform(f"{acao}: {falhas_por_acao[acao]}"))
+        else:
+            try:
+                contar_e_conferir_silver(resultado, ctx)
+            except Exception as erro:
+                logger.exception("%s: falha ao conferir a silver", formatar_mes(resultado.mes_referencia))
+                resultado.registrar_falha(erro)
+        resultado.fim = agora()
+    return falha_geral is None and not falhas_por_acao
+
+
+def descrever_plano(
+    meses: list[date], config: Config, args: argparse.Namespace, dataform: df.ConfigDataform | None = None
+) -> None:
     """--dry-run: só lista o que seria feito, sem rede, GCS ou BigQuery."""
     logger.info("[dry-run] zonas: %s -> %s", URL_ZONAS, uri_gcs(config.bucket, CAMINHO_ZONAS))
     for mes in meses:
@@ -225,8 +288,12 @@ def descrever_plano(meses: list[date], config: Config, args: argparse.Namespace)
         if not args.skip_bigquery:
             destinos.append(f"{config.projeto}.{config.dataset_bronze}.{tabela_bronze(mes)} (+ catálogo)")
             if not args.skip_transform:
-                destinos.append(f"{config.projeto}.{config.dataset_silver}.yellow_trips (partição do mês)")
+                pelo = " pelo Dataform, no fim" if dataform else ""
+                destinos.append(f"{config.projeto}.{config.dataset_silver}.yellow_trips (partição do mês{pelo})")
         logger.info("[dry-run] %s: %s", formatar_mes(mes), " -> ".join(destinos))
+    if dataform and not (args.skip_bigquery or args.skip_transform):
+        logger.info("[dry-run] no fim: uma invocação do Dataform (%s), tags %s", dataform.repositorio,
+                    ", ".join(df.tags(com_gold=_monta_gold(args))))
     if _monta_gold(args):
         como = f"DELETE + INSERT de {', '.join(map(formatar_mes, meses))}"
         if args.gold_completo:
@@ -291,12 +358,13 @@ def main(argv: list[str] | None = None, hoje: date | None = None) -> int:
     configurar_logging()
     try:
         config = Config.do_ambiente()
+        config_dataform = df.ConfigDataform.do_ambiente() if df.motor() == df.MOTOR_DATAFORM else None
     except ConfiguracaoInvalida as erro:
         logger.error("%s", erro)
         return 1
 
     if args.dry_run:
-        descrever_plano(meses, config, args)
+        descrever_plano(meses, config, args, config_dataform)
         return 0
 
     execucao_id = str(uuid.uuid4())
@@ -305,7 +373,8 @@ def main(argv: list[str] | None = None, hoje: date | None = None) -> int:
     log_ok = True
     with tempfile.TemporaryDirectory(prefix="nyc-taxi-") as pasta:
         ctx = Contexto(
-            config, execucao_id, Path(pasta), storage.Client(project=config.projeto), cliente_bq, args.skip_transform
+            config, execucao_id, Path(pasta), storage.Client(project=config.projeto), cliente_bq, args.skip_transform,
+            config_dataform=config_dataform,
         )
         try:
             preparar(ctx)
@@ -319,11 +388,15 @@ def main(argv: list[str] | None = None, hoje: date | None = None) -> int:
         for mes in meses:
             resultado = processar_mes(mes, ctx)
             resultados.append(resultado)
-            if cliente_bq is not None:
+            if cliente_bq is not None and not ctx.usa_dataform:
                 log_ok = registrar_log(ctx, resultado) and log_ok
 
     gold_ok = True
-    if _monta_gold(args):
+    if ctx.usa_dataform:
+        gold_ok = transformar_com_dataform(ctx, resultados, not args.skip_gold, args.gold_completo)
+        for resultado in resultados:  # o log espera a silver do Dataform
+            log_ok = registrar_log(ctx, resultado) and log_ok
+    elif _monta_gold(args):
         gold_ok = atualizar_gold(ctx, resultados, args.gold_completo)
 
     _resumir(resultados)
