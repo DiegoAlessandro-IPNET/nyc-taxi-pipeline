@@ -42,13 +42,16 @@ Looker Studio  (período escolhido no relatório)
 | Imagem em uso | `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline:v1.0.0` (mesma imagem de `:ad178fce207c`) |
 | Conta de serviço | `diego-nyc-taxi-pipeline@lab-da-academy.iam.gserviceaccount.com` |
 
+No ambiente pessoal (projeto próprio do GCP, criado pelo Terraform em `infra/`), a silver, o gold e as tabelas de consumo saem do **Dataform** (`definitions/` e `includes/`): o job carrega o bronze e dispara o Dataform no fim. O SQL compilado é o mesmo do caminho Python. Detalhes em [`docs/dataform.md`](docs/dataform.md).
+
 Cada etapa é idempotente: rodar o mesmo mês de novo substitui o que havia, sem duplicar. Cada execução grava uma linha por mês em `diego_bronze.log_execucoes`, também em caso de falha.
 
 ## Estrutura do repositório
 
 | Pasta | Conteúdo |
 |---|---|
-| `ingestion/` | Código Python: download, Cloud Storage, carga no BigQuery, geração do SQL da silver e do gold, catálogo de schemas e `Dockerfile` |
+| `ingestion/` | Código Python: download, Cloud Storage, carga no BigQuery, geração do SQL da silver e do gold, catálogo de schemas, disparo do Dataform e `Dockerfile` |
+| `definitions/`, `includes/`, `workflow_settings.yaml` | Projeto do Dataform: silver, gold, consumo e conferências ([docs/dataform.md](docs/dataform.md)) |
 | `transformations/ddl/` | DDLs do bronze e da silver |
 | `transformations/gold/` | SQL do gold e das tabelas de consumo (`consumo/`) |
 | `transformations/queries/` | Consultas Q2, Q3, Q4 e Q6 (e as de referência na silver) |
@@ -98,6 +101,7 @@ python -m ingestion.sql transformations/queries/q4_corridas_invalidas.sql --peri
 
 ```bash
 pytest                                       # suíte padrão, sem GCP (SQL do repositório no DuckDB)
+npm install -g @dataform/cli@3.2.1           # opcional: com a CLI, os testes compilam o Dataform e comparam com o Python
 TLC_EPOCAS=<pasta> pytest -m tlc tests/test_pipeline_tlc.py   # Parquet reais de cada época da TLC
 TLC_PARQUET=<pasta> pytest -m tlc tests/test_periodo_tlc.py   # respostas de 2022 com os Parquet reais
 RODAR_TESTES_BIGQUERY=1 pytest -m bigquery   # consulta o BigQuery de verdade (gasta cota)
@@ -144,6 +148,7 @@ O Looker lê só as quatro tabelas de consumo de `diego_gold`, com um controle d
 | [`docs/schema/silver_yellow_trips.md`](docs/schema/silver_yellow_trips.md) | Silver e flag de qualidade |
 | [`docs/schema/gold_agg_corridas_dia.md`](docs/schema/gold_agg_corridas_dia.md) | Gold, regra de corrida válida e tabelas de consumo |
 | [`docs/looker.md`](docs/looker.md) | Configuração do dashboard |
+| [`docs/dataform.md`](docs/dataform.md) | Silver, gold e consumo no Dataform (ambiente pessoal) |
 | [`scheduling/README.md`](scheduling/README.md) | Job, imagem e agendamento |
 
 ## Limitações conhecidas e próximos passos
