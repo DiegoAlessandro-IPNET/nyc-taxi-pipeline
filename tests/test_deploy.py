@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -20,6 +21,7 @@ def deploy(tmp_path):
     (tmp_path / "repo/scripts").mkdir(parents=True)
     script = tmp_path / "repo/scripts/deploy.sh"
     script.write_bytes(SCRIPT.read_bytes())
+    shutil.copytree(RAIZ / "config", tmp_path / "repo/config")
     registro = tmp_path / "chamadas.txt"
     registro.touch()
     falsos = {
@@ -40,6 +42,7 @@ def deploy(tmp_path):
         )
         return resultado, registro.read_text().splitlines()
 
+    rodar.config = tmp_path / "repo/config"
     return rodar
 
 
@@ -111,6 +114,58 @@ def test_sem_comando_mostra_o_uso(deploy, args):
 def test_script_nao_cria_recursos_nem_mexe_em_permissoes():
     codigo = "\n".join(linha for linha in SCRIPT.read_text().splitlines() if not linha.lstrip().startswith("#"))
     assert not re.search(r"\b(create|delete|add-iam-policy-binding|builds submit|--source|--service-account)\b", codigo)
+
+
+# ---------------------------------------------------------------- ambientes
+
+OUTRO = """GCP_PROJECT_ID=meu-projeto
+GCP_REGION=southamerica-east1
+GCS_BUCKET=meu-bucket
+BQ_LOCATION=southamerica-east1
+BQ_DATASET_BRONZE=b
+BQ_DATASET_SILVER=s
+BQ_DATASET_GOLD=g
+AR_REPOSITORIO=repo
+CLOUD_RUN_JOB=job
+"""
+
+
+def test_ambiente_le_outro_arquivo(deploy):
+    (deploy.config / "pessoal.env").write_text(OUTRO)
+    resultado, [update] = deploy("update", SIM="1", AMBIENTE="pessoal", PROJETO_ATIVO="meu-projeto")
+    assert resultado.returncode == 0, resultado.stderr
+    imagem = "southamerica-east1-docker.pkg.dev/meu-projeto/repo/pipeline:abc123def456"
+    assert update.startswith(f"gcloud run jobs update job --project=meu-projeto --region=southamerica-east1 --image={imagem} ")
+    pares = dict(par.split("=") for par in re.search(r"--update-env-vars=(\S+)", update).group(1).split(","))
+    assert pares == {
+        "GCP_PROJECT_ID": "meu-projeto", "GCS_BUCKET": "meu-bucket", "BQ_DATASET_BRONZE": "b",
+        "BQ_DATASET_SILVER": "s", "BQ_DATASET_GOLD": "g", "BQ_LOCATION": "southamerica-east1",
+    }
+
+
+def test_ambiente_ignora_variaveis_ja_exportadas(deploy):
+    _, [update] = deploy("update", SIM="1", GCP_PROJECT_ID="outro", GCS_BUCKET="outro", CLOUD_RUN_JOB="outro")
+    assert update.startswith(f"gcloud run jobs update {JOB} --project=lab-da-academy ")
+    assert "GCS_BUCKET=diego-nyc-taxi" in update
+
+
+def test_ambiente_recusa_arquivo_incompleto(deploy):
+    (deploy.config / "pessoal.env").write_text(OUTRO.replace("CLOUD_RUN_JOB=job\n", ""))
+    resultado, chamadas = deploy("update", SIM="1", AMBIENTE="pessoal", PROJETO_ATIVO="meu-projeto")
+    assert resultado.returncode == 1 and chamadas == [] and "CLOUD_RUN_JOB" in resultado.stderr
+
+
+@pytest.mark.parametrize("ambiente", ["nao-existe", "../lab", "Lab", "lab.env"])
+def test_ambiente_recusa_nome_invalido_ou_inexistente(deploy, ambiente):
+    resultado, chamadas = deploy("update", SIM="1", AMBIENTE=ambiente)
+    assert resultado.returncode == 1 and chamadas == []
+
+
+def test_modelo_de_ambiente_tem_as_mesmas_variaveis_do_lab():
+    def nomes(arquivo):
+        return [x.split("=")[0] for x in (RAIZ / "config" / arquivo).read_text().splitlines() if x and not x.startswith("#")]
+
+    assert nomes("pessoal.env.exemplo") == nomes("lab.env")
 
 
 # ---------------------------------------------------------------- imagem

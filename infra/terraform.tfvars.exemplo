@@ -1,0 +1,15 @@
+# Copie para terraform.tfvars (fora do Git) e troque os valores.
+projeto = "meu-projeto-nyc-taxi"
+bucket  = "meu-projeto-nyc-taxi-dados"
+
+# Opcionais (padrões em variables.tf):
+# regiao              = "us-central1"
+# dataset_bronze      = "nyc_bronze"
+# dataset_silver      = "nyc_silver"
+# dataset_gold        = "nyc_gold"
+# repositorio_imagens = "nyc-taxi"
+# job                 = "nyc-taxi-pipeline"
+
+# 2ª aplicação, depois do primeiro push da imagem:
+# imagem_tag   = "abc123def456"
+# email_alerta = "voce@exemplo.com"
