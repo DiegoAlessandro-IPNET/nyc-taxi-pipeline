@@ -59,3 +59,10 @@ gcloud-config/
 .vscode/
 *.swp
 *.swo
+
+# Terraform (estado e variáveis locais ficam fora do Git; o .terraform.lock.hcl entra)
+infra/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+infra/terraform.tfvars

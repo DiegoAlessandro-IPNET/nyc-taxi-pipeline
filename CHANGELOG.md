@@ -6,6 +6,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), 
 
 ### Adicionado
 - `config/lab.env` e `config/pessoal.env.exemplo`: os nomes dos recursos do GCP de cada ambiente. `AMBIENTE=<nome> scripts/deploy.sh` usa `config/<nome>.env`; sem `AMBIENTE`, continua o lab-da-academy.
+- `infra/`: Terraform que cria, num projeto do GCP em que se é owner, APIs, bucket, datasets sem expiração, Artifact Registry, conta de serviço com papéis mínimos, Cloud Run Job, Cloud Scheduler mensal e alerta por e-mail de execução com falha. O lab-da-academy não é gerenciado por ele.
 
 ### Alterado
 - `scripts/deploy.sh` deixa de ter projeto, região, bucket, datasets, repositório e job fixos no código e os lê do arquivo de ambiente. O comportamento padrão não muda.

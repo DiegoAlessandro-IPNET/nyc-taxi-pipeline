@@ -56,6 +56,7 @@ Cada etapa é idempotente: rodar o mesmo mês de novo substitui o que havia, sem
 | `docs/` | Documentação de cada camada, do escopo e do dashboard |
 | `scheduling/` | Agendamento e permissões do Cloud Run Job |
 | `scripts/deploy.sh` | Build, push, atualização e execução do job |
+| `infra/` | Terraform da infraestrutura para um projeto próprio do GCP ([infra/README.md](infra/README.md)) |
 | `config/` | Nomes dos recursos de cada ambiente do GCP (`lab.env` e um modelo para outro projeto) |
 | `tests/` | Testes com `pytest` |
 
@@ -118,6 +119,8 @@ scripts/deploy.sh execute 2022-01 2022-01
 ```
 
 Projeto, região, bucket, datasets, repositório de imagens e job vêm de `config/<ambiente>.env`. O padrão é `config/lab.env` (o lab-da-academy). Para outro projeto do GCP, copie `config/pessoal.env.exemplo` para `config/<nome>.env`, troque os valores e use `AMBIENTE=<nome> scripts/deploy.sh ...`. O mesmo arquivo serve para rodar a ingestão na máquina local: `set -a; source config/<nome>.env; set +a`.
+
+Num projeto em que você é owner, a infraestrutura (bucket, datasets, conta de serviço, Artifact Registry, job, Scheduler e alerta) é criada pelo Terraform em [`infra/`](infra/README.md), que também gera o `config/<nome>.env`.
 
 O agendamento mensal (todo dia 5, às 06:00 de Brasília) está **pendente com o owner do projeto**, que cria o job no Cloud Scheduler. O comando e as permissões estão em [`scheduling/README.md`](scheduling/README.md). Até lá, o job é executado manualmente.
 
