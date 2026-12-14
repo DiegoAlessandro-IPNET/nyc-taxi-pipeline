@@ -48,7 +48,7 @@ O Dataform exige `definitions/` na raiz do repositório do Git. Por isso o proje
   - a regra e o hash do label.
 
   `tests/test_pipeline_dataform.py` roda o pipeline com o SQL compilado no DuckDB e confere que as tabelas e o log saem iguais aos do caminho Python, com as assertions passando.
-- **Sem teto de bytes por consulta.** O caminho Python usa `maximum_bytes_billed` (10 GB no gold), e o Dataform não tem esse controle por ação. No projeto pessoal, o limite fica no orçamento e na cota do projeto.
+- **Trava de bytes por dry run.** O caminho Python usa `maximum_bytes_billed` em cada consulta. O Dataform 3.2.1 não aceita esse limite em lugar nenhum: nem na ação, nem no `workflow_settings.yaml`, nem na invocação. O BigQuery também não tem variável de sistema que limite bytes num script. Por isso o `ingestion/dataform.py` faz uma trava antes de rodar (veja "Trava de bytes" abaixo).
 
 ## Variáveis de compilação
 
@@ -95,6 +95,35 @@ Sem meses e sem `gold_completo`, a ação do gold fica desligada.
    WHERE data_referencia BETWEEN '2022-01-01' AND '2022-12-31';          -- 1.657.120
    ```
 7. **Pelo job.** Faça o merge, depois `AMBIENTE=pessoal scripts/deploy.sh deploy` e `AMBIENTE=pessoal scripts/deploy.sh execute 2019-01 2019-01`. O log da execução fica no console do Dataform (Execuções) e em `nyc_bronze.log_execucoes`.
+
+## Trava de bytes
+
+Depois de compilar e antes de criar a invocação, o `ingestion/dataform.py` lê o SQL compilado de cada ação ligada das tags da execução (`query_compilation_result_actions`) e faz um *dry run* no BigQuery. O dry run é gratuito e devolve os bytes que a consulta leria. Se alguma ação passar do teto da sua tag, a invocação não é criada e nada é cobrado. A mensagem diz qual ação passou, quanto leria e qual variável aumentar.
+
+| Tag | Teto padrão | Variável de ambiente |
+|---|---|---|
+| `silver` | 5 GiB | `DATAFORM_TETO_GIB_SILVER` |
+| `gold` | 10 GiB | `DATAFORM_TETO_GIB_GOLD` |
+| `consumo` | 1 GiB | `DATAFORM_TETO_GIB_CONSUMO` |
+
+No job, os tetos vêm da variável `dataform_teto_gib` do Terraform. As conferências (assertions) entram no teto da tag delas.
+
+```bash
+python -m ingestion.dataform --mes 2019-01 --estimar                              # bytes de cada ação, sem rodar
+DATAFORM_TETO_GIB_SILVER=0.01 python -m ingestion.dataform --mes 2019-01          # recusa: teste da trava
+```
+
+**Limites da trava:**
+- Uma ação que lê uma tabela criada na mesma execução não tem como ser estimada. É o caso da primeira montagem da silver, ou de um `--gold-completo` antes de o gold existir. Ela aparece como "sem estimativa" e não bloqueia.
+- Nos scripts com DML, o BigQuery estima pelo tamanho atual das tabelas. A estimativa é de cima, mas não é exata.
+- Uma execução disparada direto pela interface do Dataform não passa pelo Python, então não passa pela trava.
+
+**Complemento: cota diária do BigQuery.** Para cobrir também as execuções pela interface, crie uma cota personalizada no projeto pessoal:
+1. No console, vá em IAM e administrador > Cotas e limites do sistema.
+2. Filtre pela BigQuery API e escolha "Query usage per day per user".
+3. Em Editar, informe o valor em TiB (por exemplo, 0,05 = ~51 GiB) e envie.
+
+É a mesma trava que estourou no lab em 01/12 ("Custom quota exceeded"). Ela vale para cada usuário e conta de serviço do projeto, zera à meia-noite do horário do Pacífico e é proativa: recusa a consulta que passaria do limite.
 
 ## Outros usos
 

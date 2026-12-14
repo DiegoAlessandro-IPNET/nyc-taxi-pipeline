@@ -253,7 +253,9 @@ def transformar_com_dataform(ctx: Contexto, resultados: list[ResultadoMes], com_
     falha_geral: Exception | None = None
     falhas_por_acao: dict[str, str] = {}
     try:
-        df.executar(ctx.config, ctx.config_dataform, vars_compilacao, df.tags(com_gold=com_gold))
+        df.executar(
+            ctx.config, ctx.config_dataform, vars_compilacao, df.tags(com_gold=com_gold), cliente_bq=ctx.cliente_bq
+        )
     except df.FalhaDataform as erro:
         logger.error("dataform: %s", erro)
         falhas_por_acao = erro.acoes

@@ -2,6 +2,12 @@
 
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versões em [SemVer](https://semver.org/lang/pt-BR/). Cada versão tem uma tag no Git e a mesma tag na imagem do Cloud Run Job em uso: `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline` até a 1.0.0 e `us-central1-docker.pkg.dev/nyc-taxi-517614/nyc-taxi/pipeline` (ambiente pessoal) a partir da 1.1.0.
 
+## [Não lançado]
+
+### Adicionado
+- Trava de bytes no Dataform. Antes de criar a invocação, cada ação das tags escolhidas passa por um dry run no BigQuery, que é gratuito. Se alguma ler mais que o teto da sua tag, a invocação não é criada e nada é cobrado. Os tetos padrão são os do caminho Python (silver 5 GiB, gold 10 GiB, consumo 1 GiB), configuráveis por `DATAFORM_TETO_GIB_SILVER`, `_GOLD` e `_CONSUMO` (no Terraform, `dataform_teto_gib`). Ação que lê tabela criada na mesma execução fica sem estimativa e não bloqueia. (#16)
+- `python -m ingestion.dataform --estimar`: mostra os bytes estimados de cada ação, sem rodar. (#16)
+
 ## [1.1.0] - 2026-12-14
 
 O pipeline passa a rodar também num projeto próprio do GCP (`nyc-taxi-517614`), com a infraestrutura criada pelo Terraform, e nesse ambiente a silver, o gold e as tabelas de consumo saem do Dataform. Validado pelo job em 14/12 com 2019-01 (imagem `20cdc2491739`): 7.696.617 linhas no arquivo, no bronze e na silver, Q4 = 280.103 e Q6 com Upper East Side North em 1º (334.472), os mesmos números do lab-da-academy. O lab-da-academy continua com o caminho Python e não muda.

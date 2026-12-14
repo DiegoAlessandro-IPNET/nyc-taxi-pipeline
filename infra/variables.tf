@@ -109,3 +109,18 @@ variable "dataform_token_versao" {
   type        = string
   default     = "1"
 }
+
+variable "dataform_teto_gib" {
+  description = "Trava de bytes do Dataform: teto do dry run de cada ação, em GiB, pela tag (silver, gold, consumo). Passou: a invocação não é criada."
+  type        = map(number)
+  default = {
+    silver  = 5
+    gold    = 10
+    consumo = 1
+  }
+
+  validation {
+    condition     = alltrue([for tag, gib in var.dataform_teto_gib : contains(["silver", "gold", "consumo"], tag) && gib > 0])
+    error_message = "Use só as tags silver, gold e consumo, com valores maiores que zero."
+  }
+}
