@@ -1,13 +1,14 @@
 # Changelog
 
-Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versões em [SemVer](https://semver.org/lang/pt-BR/). Cada versão tem uma tag no Git e a mesma tag na imagem do Cloud Run Job (`us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline`).
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), com versões em [SemVer](https://semver.org/lang/pt-BR/). Cada versão tem uma tag no Git e a mesma tag na imagem do Cloud Run Job em uso: `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline` até a 1.0.0 e `us-central1-docker.pkg.dev/nyc-taxi-517614/nyc-taxi/pipeline` (ambiente pessoal) a partir da 1.1.0.
 
-## [Não lançado]
+## [1.1.0] - 2026-12-14
+
+O pipeline passa a rodar também num projeto próprio do GCP (`nyc-taxi-517614`), com a infraestrutura criada pelo Terraform, e nesse ambiente a silver, o gold e as tabelas de consumo saem do Dataform. Validado pelo job em 14/12 com 2019-01 (imagem `20cdc2491739`): 7.696.617 linhas no arquivo, no bronze e na silver, Q4 = 280.103 e Q6 com Upper East Side North em 1º (334.472), os mesmos números do lab-da-academy. O lab-da-academy continua com o caminho Python e não muda.
 
 ### Adicionado
-- `config/lab.env` e `config/pessoal.env.exemplo`: os nomes dos recursos do GCP de cada ambiente. `AMBIENTE=<nome> scripts/deploy.sh` usa `config/<nome>.env`; sem `AMBIENTE`, continua o lab-da-academy.
-- `infra/`: Terraform que cria, num projeto do GCP em que se é owner, APIs, bucket, datasets sem expiração, Artifact Registry, conta de serviço com papéis mínimos, Cloud Run Job, Cloud Scheduler mensal e alerta por e-mail de execução com falha. O lab-da-academy não é gerenciado por ele.
-
+- `config/lab.env` e `config/pessoal.env.exemplo`: os nomes dos recursos do GCP de cada ambiente. `AMBIENTE=<nome> scripts/deploy.sh` usa `config/<nome>.env`; sem `AMBIENTE`, continua o lab-da-academy. (#9)
+- `infra/`: Terraform que cria, num projeto do GCP em que se é owner, APIs, bucket, datasets sem expiração, Artifact Registry, conta de serviço com papéis mínimos, Cloud Run Job, Cloud Scheduler mensal e alerta por e-mail de execução com falha. O lab-da-academy não é gerenciado por ele. (#11)
 - Dataform para a silver, o gold e as tabelas de consumo no ambiente pessoal (`workflow_settings.yaml`, `definitions/`, `includes/`). Com `MOTOR_TRANSFORMACAO=dataform`, o job carrega o bronze e dispara uma invocação pela API (`ingestion/dataform.py`): uma ação por mês da silver, gold incremental ou completo e as quatro tabelas de consumo. O SQL compilado é o mesmo do caminho Python. O padrão continua `python`, então o lab-da-academy não muda. Passo a passo em `docs/dataform.md`. (#12)
 - Conferências (assertions) do Dataform: linhas da silver iguais às do bronze por mês, `flag_qualidade` válida, soma do gold igual à silver, grão único do gold e totais do consumo iguais aos do gold. (#12)
 - `python -m ingestion.dataform`: roda o Dataform fora do job (silver dos meses, só gold, gold completo) ou imprime as variáveis de compilação. (#12)
@@ -15,7 +16,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), 
 - Testes que compilam o projeto do Dataform e comparam com o Python (os 189 meses do catálogo) e que rodam o pipeline com o SQL compilado no DuckDB. Precisam da CLI do Dataform (`npm install -g @dataform/cli@3.2.1`); sem ela, são pulados. (#12)
 
 ### Alterado
-- `scripts/deploy.sh` deixa de ter projeto, região, bucket, datasets, repositório e job fixos no código e os lê do arquivo de ambiente. O comportamento padrão não muda.
+- `scripts/deploy.sh` deixa de ter projeto, região, bucket, datasets, repositório e job fixos no código e os lê do arquivo de ambiente. O comportamento padrão não muda. (#9)
 
 ## [1.0.0] - 2026-12-05
 
@@ -60,5 +61,6 @@ Pipeline completo no Cloud Run Job, ainda sem o dashboard. O período do gold é
 - `ingestion/Dockerfile`, `.dockerignore` e `scripts/deploy.sh` (build, push, update e execução do Cloud Run Job, com a imagem marcada pelo commit).
 - Agendamento documentado em `scheduling/README.md`, com o comando do Cloud Scheduler para o owner do projeto.
 
+[1.1.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v0.9.0
