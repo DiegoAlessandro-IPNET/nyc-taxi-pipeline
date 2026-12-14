@@ -245,11 +245,13 @@ class _Estado:
 
 
 class _ClienteFalso:
-    def __init__(self, estados: list[str], erros: list[str] = (), falhas: dict[str, str] | None = None):
+    def __init__(self, estados: list[str], erros: list[str] = (), falhas: dict[str, str] | None = None,
+                 acoes: list[Any] = ()):
         from types import SimpleNamespace
 
         self._ns = SimpleNamespace
         self.estados, self.erros, self.falhas = list(estados), list(erros), falhas or {}
+        self.acoes = list(acoes)
         self.pedidos: dict[str, Any] = {}
         self.consultas = 0
 
@@ -269,6 +271,10 @@ class _ClienteFalso:
         self.consultas += 1
         return self._invocacao()
 
+    def query_compilation_result_actions(self, request):
+        assert request.name.endswith("/compilationResults/1")
+        return self.acoes
+
     def query_workflow_invocation_actions(self, request):
         return [
             self._ns(target=self._ns(name=nome), state=_Estado("FAILED"), failure_reason=motivo)
@@ -279,11 +285,50 @@ class _ClienteFalso:
 CONFIG_DF = df.ConfigDataform(repositorio="projects/p/locations/us-central1/repositories/r", conta_servico="sa@p")
 
 
+def _acao(nome: str, tipo: str, sql: str, tag: str, desligada: bool = False):
+    from google.cloud import dataform_v1 as d
+
+    A = d.CompilationResultAction
+    alvo = d.Target(database="p", schema="s", name=nome)
+    if tipo == "operations":
+        return A(target=alvo, operations=A.Operations(queries=[sql], tags=[tag], disabled=desligada))
+    if tipo == "assertion":
+        return A(target=alvo, assertion=A.Assertion(select_query=sql, tags=[tag], disabled=desligada))
+    if tipo == "declaration":
+        return A(target=alvo, declaration=A.Declaration())
+    return A(target=alvo, relation=A.Relation(select_query=sql, tags=[tag], disabled=desligada))
+
+
+class _BigQueryFalso:
+    """Dry run: devolve os bytes do texto `bytes=N` no SQL; `nao_existe` levanta NotFound."""
+
+    def __init__(self):
+        self.consultas: list[tuple[str, Any]] = []
+
+    def query(self, sql, job_config, location):
+        from types import SimpleNamespace
+
+        from google.api_core.exceptions import NotFound
+
+        assert job_config.dry_run and location == "us-central1"
+        self.consultas.append((sql, job_config))
+        if "nao_existe" in sql:
+            raise NotFound("Not found: Table p:s.yellow_trips")
+        comandos = [linha for linha in sql.splitlines() if linha.strip() and not linha.strip().startswith("--")]
+        if comandos and comandos[0].startswith("ASSERT"):
+            # como o BigQuery com o gold incremental: script que abre com ASSERT estima 0
+            return SimpleNamespace(total_bytes_processed=0)
+        return SimpleNamespace(total_bytes_processed=int(re.search(r"bytes=(\d+)", sql).group(1)))
+
+
+GIB = 1024**3
+
+
 def test_executar_compila_a_main_com_as_variaveis_e_espera():
     cliente = _ClienteFalso(["RUNNING", "RUNNING", "SUCCEEDED"])
     esperas: list[float] = []
     vars_compilacao = df.variaveis(CONFIG, meses_gold=[date(2019, 1, 1)])
-    df.executar(CONFIG, CONFIG_DF, vars_compilacao, ["gold", "consumo"], cliente=cliente, esperar=esperas.append)
+    df.executar(CONFIG, CONFIG_DF, vars_compilacao, ["gold", "consumo"], cliente=cliente, cliente_bq=_BigQueryFalso(), esperar=esperas.append)
     parent, compilacao = cliente.pedidos["compilacao"]
     assert parent == CONFIG_DF.repositorio and compilacao.git_commitish == "main"
     assert compilacao.code_compilation_config.default_database == "p"
@@ -296,21 +341,21 @@ def test_executar_compila_a_main_com_as_variaveis_e_espera():
 def test_executar_recusa_erro_de_compilacao():
     cliente = _ClienteFalso([], erros=["variável catalogo: mês inválido"])
     with pytest.raises(df.FalhaDataform, match="mês inválido") as erro:
-        df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, esperar=lambda _: None)
+        df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, cliente_bq=_BigQueryFalso(), esperar=lambda _: None)
     assert erro.value.acoes == {} and "invocacao" not in cliente.pedidos
 
 
 def test_executar_lista_as_acoes_que_falharam():
     cliente = _ClienteFalso(["RUNNING", "FAILED"], falhas={"silver_2019_01": "Query error: x"})
     with pytest.raises(df.FalhaDataform, match="silver_2019_01: Query error") as erro:
-        df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, esperar=lambda _: None)
+        df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, cliente_bq=_BigQueryFalso(), esperar=lambda _: None)
     assert erro.value.acoes == {"silver_2019_01": "Query error: x"}
 
 
 def test_executar_desiste_depois_do_limite():
     cliente = _ClienteFalso(["RUNNING"] * 10)
     with pytest.raises(df.FalhaDataform, match="não terminou"):
-        df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, esperar=lambda _: None, espera_s=10, limite_s=30)
+        df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, cliente_bq=_BigQueryFalso(), esperar=lambda _: None, espera_s=10, limite_s=30)
 
 
 def test_motor_e_config_do_ambiente():
@@ -321,6 +366,113 @@ def test_motor_e_config_do_ambiente():
         df.ConfigDataform.do_ambiente({"DATAFORM_REPOSITORIO": "r"})
     config = df.ConfigDataform.do_ambiente({"DATAFORM_REPOSITORIO": "r", "DATAFORM_SA": "s", "DATAFORM_GIT_REF": "dev"})
     assert config == df.ConfigDataform("r", "s", "dev")
+    assert config.tetos == {"silver": 5 * GIB, "gold": 10 * GIB, "consumo": 1 * GIB}
+
+
+def test_tetos_pelas_variaveis_de_ambiente():
+    assert df.tetos({"DATAFORM_TETO_GIB_SILVER": "0,5", "DATAFORM_TETO_GIB_GOLD": "20"}) == {
+        "silver": GIB // 2, "gold": 20 * GIB, "consumo": GIB}
+    for invalido in ("0", "-1", "dez", "nan"):
+        with pytest.raises(df.ConfiguracaoInvalida, match="DATAFORM_TETO_GIB_CONSUMO"):
+            df.tetos({"DATAFORM_TETO_GIB_CONSUMO": invalido})
+
+
+def _acoes_tipicas():
+    return [
+        _acao("taxi_zone_lookup", "declaration", "", ""),
+        _acao("silver_2019_01", "operations", "BEGIN -- bytes=%d" % (2 * GIB), "silver"),
+        _acao("silver_igual_bronze", "assertion", "SELECT 1 -- bytes=1000", "silver"),
+        _acao("agg_corridas_dia", "operations", "BEGIN -- bytes=%d" % (3 * GIB), "gold"),
+        _acao("agg_q2_um_dia", "table", "SELECT 2 -- bytes=5000", "consumo"),
+        _acao("desligada", "operations", "SELECT -- bytes=%d" % (99 * GIB), "gold", desligada=True),
+    ]
+
+
+def test_trava_estima_cada_acao_ligada_das_tags_e_deixa_rodar():
+    cliente, bq = _ClienteFalso(["SUCCEEDED"], acoes=_acoes_tipicas()), _BigQueryFalso()
+    estimativas = df.executar(CONFIG, CONFIG_DF, {}, ["silver", "gold"], cliente=cliente, cliente_bq=bq, esperar=lambda _: None)
+    assert [(e.acao, e.tag, e.bytes) for e in estimativas] == [
+        ("silver_2019_01", "silver", 2 * GIB), ("silver_igual_bronze", "silver", 1000), ("agg_corridas_dia", "gold", 3 * GIB)]
+    assert all(not job.use_query_cache for _, job in bq.consultas)
+    assert "invocacao" in cliente.pedidos
+
+
+def test_trava_recusa_antes_de_criar_a_invocacao():
+    cliente = _ClienteFalso(["SUCCEEDED"], acoes=_acoes_tipicas())
+    tetos = {**df.TETOS_PADRAO, "silver": GIB}
+    with pytest.raises(df.FalhaDataform, match="trava de bytes.*silver_2019_01.*DATAFORM_TETO_GIB_SILVER") as erro:
+        df.executar(CONFIG, CONFIG_DF, {}, df.tags(), cliente=cliente, cliente_bq=_BigQueryFalso(), tetos_por_tag=tetos)
+    assert "invocacao" not in cliente.pedidos and erro.value.acoes == {}
+
+
+def test_trava_usa_os_tetos_da_configuracao():
+    cliente = _ClienteFalso(["SUCCEEDED"], acoes=_acoes_tipicas())
+    config_df = df.ConfigDataform("r", "s", tetos={**df.TETOS_PADRAO, "consumo": 1000})
+    with pytest.raises(df.FalhaDataform, match="agg_q2_um_dia"):
+        df.executar(CONFIG, config_df, {}, df.tags(), cliente=cliente, cliente_bq=_BigQueryFalso())
+
+
+def test_tabela_criada_na_mesma_execucao_fica_sem_estimativa_e_nao_bloqueia(caplog):
+    acoes = [_acao("silver_2019_01", "operations", "INSERT INTO nao_existe", "silver")]
+    cliente = _ClienteFalso(["SUCCEEDED"], acoes=acoes)
+    [estimativa] = df.executar(CONFIG, CONFIG_DF, {}, ["silver"], cliente=cliente, cliente_bq=_BigQueryFalso(),
+                               esperar=lambda _: None)
+    assert estimativa.bytes is None and "Not found" in estimativa.motivo and not estimativa.passou
+    assert "invocacao" in cliente.pedidos and "sem estimativa" in caplog.text
+
+
+GOLD_COM_ASSERT = """-- confere o gold
+ASSERT (SELECT 1) = 1 AS 'schema';
+
+ASSERT (SELECT 1) = 1 AS 'regra';
+
+BEGIN
+  BEGIN TRANSACTION;
+  DELETE FROM g WHERE true;
+  INSERT INTO g SELECT * FROM s -- bytes=%d
+  ;
+  COMMIT TRANSACTION;
+END;"""
+
+
+def test_partes_para_estimar_separa_os_assert_do_bloco():
+    antes, bloco = df.partes_para_estimar(GOLD_COM_ASSERT % 5)
+    assert antes.startswith("-- confere") and antes.rstrip().endswith("'regra';")
+    assert bloco.startswith("BEGIN\n  BEGIN TRANSACTION;") and bloco.endswith("END;")
+    # só comentários antes do BEGIN (silver) ou sem bloco (consumo, DDL): vai inteiro
+    silver = "-- Gerado por includes/silver.js\n-- Colunas ausentes: nenhuma\nBEGIN\n  SELECT 1;\nEND;"
+    assert df.partes_para_estimar(silver) == [silver.split("\n", 2)[2]]
+    assert df.partes_para_estimar("SELECT 1") == ["SELECT 1"]
+    assert df.partes_para_estimar("CREATE TABLE t (x INT64);\nALTER TABLE t ADD COLUMN y INT64;") == [
+        "CREATE TABLE t (x INT64);\nALTER TABLE t ADD COLUMN y INT64;"]
+
+
+def test_trava_soma_o_bloco_do_gold_que_comeca_com_assert():
+    acoes = [_acao("agg_corridas_dia", "operations", GOLD_COM_ASSERT % (3 * GIB), "gold")]
+    bq = _BigQueryFalso()
+    [estimativa] = df.executar(CONFIG, CONFIG_DF, {}, ["gold"], cliente=_ClienteFalso(["SUCCEEDED"], acoes=acoes),
+                               cliente_bq=bq, so_estimar=True)
+    assert estimativa.bytes == 3 * GIB and len(bq.consultas) == 2
+    with pytest.raises(df.FalhaDataform, match="trava de bytes.*agg_corridas_dia"):
+        df.executar(CONFIG, CONFIG_DF, {}, ["gold"], cliente=_ClienteFalso(["SUCCEEDED"], acoes=acoes),
+                    cliente_bq=_BigQueryFalso(), tetos_por_tag={"gold": 2 * GIB})
+
+
+@precisa_cli
+def test_partes_para_estimar_nos_scripts_compilados(compilar):
+    entradas = [e for e in CATALOGO if e.mes_referencia == date(2019, 1, 1)]
+    acoes = _acoes(compilar(meses_gold=[date(2019, 1, 1)], entradas=entradas))
+    antes, bloco = df.partes_para_estimar(_sql(acoes["agg_corridas_dia"]))
+    assert antes.count("ASSERT (") == 2 and "INSERT INTO" in bloco and "ASSERT" not in bloco
+    assert len(df.partes_para_estimar(_sql(acoes["silver_2019_01"]))) == 1
+
+
+def test_so_estimar_nao_cria_invocacao():
+    cliente = _ClienteFalso([], acoes=_acoes_tipicas())
+    estimativas = df.executar(CONFIG, CONFIG_DF, {}, df.tags(), cliente=cliente, cliente_bq=_BigQueryFalso(),
+                              tetos_por_tag={**df.TETOS_PADRAO, "gold": GIB}, so_estimar=True)
+    assert "invocacao" not in cliente.pedidos
+    assert [e.acao for e in estimativas if e.passou] == ["agg_corridas_dia"]
 
 
 def test_cli_imprime_as_variaveis(monkeypatch, capsys):
@@ -333,3 +485,23 @@ def test_cli_imprime_as_variaveis(monkeypatch, capsys):
     assert df.main(["--so-gold", "--mes", "2019-01", "--imprimir"]) == 0
     impresso = json.loads(capsys.readouterr().out)
     assert impresso["catalogo"] == "[]" and impresso["meses"] == "2019-01-01"
+
+
+def test_cli_estimar_mostra_os_bytes_e_falha_se_passar(monkeypatch, capsys):
+    for var, valor in {"GCP_PROJECT_ID": "p", "GCS_BUCKET": "bk", "BQ_DATASET_BRONZE": "b", "BQ_DATASET_SILVER": "s",
+                       "BQ_DATASET_GOLD": "g", "BQ_LOCATION": "us-central1", "DATAFORM_REPOSITORIO": "r",
+                       "DATAFORM_SA": "sa"}.items():
+        monkeypatch.setenv(var, valor)
+    chamadas = []
+
+    def falso(config, config_df, vars_compilacao, tags_invocacao, **kwargs):
+        chamadas.append(kwargs)
+        return [df.Estimativa("silver_2019_01", "silver", 5 * GIB, GIB // 2),
+                df.Estimativa("agg_corridas_dia", "gold", GIB, 2 * GIB),
+                df.Estimativa("agg_q2_um_dia", "consumo", GIB, None, "Not found")]
+
+    monkeypatch.setattr(df, "executar", falso)
+    assert df.main(["--mes", "2019-01", "--estimar"]) == 1
+    saida = capsys.readouterr().out
+    assert chamadas == [{"so_estimar": True}]
+    assert "0.500 GiB" in saida and "ACIMA DO TETO" in saida and "sem estimativa (Not found)" in saida

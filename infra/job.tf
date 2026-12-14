@@ -58,6 +58,14 @@ resource "google_cloud_run_v2_job" "pipeline" {
           name  = "DATAFORM_SA"
           value = google_service_account.dataform.email
         }
+        # trava de bytes do Dataform (ingestion/dataform.py): teto do dry run por tag, em GiB
+        dynamic "env" {
+          for_each = var.dataform_teto_gib
+          content {
+            name  = "DATAFORM_TETO_GIB_${upper(env.key)}"
+            value = tostring(env.value)
+          }
+        }
       }
     }
   }

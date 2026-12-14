@@ -38,3 +38,13 @@ def test_dados_nao_sao_apagados_pelo_destroy():
     assert "force_destroy               = false" in texto
     assert "delete_contents_on_destroy = false" in texto
     assert "default_table_expiration_ms" not in texto
+
+
+def test_tetos_do_dataform_no_terraform_iguais_aos_padroes():
+    from ingestion.dataform import TETOS_PADRAO, VARIAVEIS_TETO
+
+    bloco = (INFRA / "variables.tf").read_text().split('variable "dataform_teto_gib"')[1]
+    padrao = dict(re.findall(r"^\s+(\w+)\s+=\s+(\d+)$", bloco.split("validation")[0], re.M))
+    assert {tag: int(gib) * 1024**3 for tag, gib in padrao.items()} == TETOS_PADRAO
+    assert 'name  = "DATAFORM_TETO_GIB_${upper(env.key)}"' in (INFRA / "job.tf").read_text()
+    assert set(VARIAVEIS_TETO.values()) == {f"DATAFORM_TETO_GIB_{tag.upper()}" for tag in padrao}

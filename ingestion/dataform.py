@@ -9,8 +9,15 @@ em ingestion/silver_sql.py e ingestion/gold_sql.py.
 Variáveis de compilação (includes/variaveis.js): bronze, silver, gold, catalogo (as linhas do
 catálogo dos meses a carregar na silver), meses (do gold) e gold_completo.
 
+Trava de bytes: o Dataform não tem maximum_bytes_billed por ação. Por isso, depois de compilar e
+antes de criar a invocação, cada ação das tags escolhidas passa por um dry run no BigQuery
+(gratuito). Se alguma ler mais que o teto da sua tag, a invocação não é criada e nada é cobrado.
+Tetos padrão iguais aos do caminho Python (silver 5 GiB, gold 10 GiB, consumo 1 GiB), trocados
+por DATAFORM_TETO_GIB_SILVER, DATAFORM_TETO_GIB_GOLD e DATAFORM_TETO_GIB_CONSUMO.
+
 Uso fora do job (o catálogo vem do CSV do repositório):
     python -m ingestion.dataform --mes 2019-01 --imprimir    # só mostra as variáveis
+    python -m ingestion.dataform --mes 2019-01 --estimar     # só mostra os bytes de cada ação
     python -m ingestion.dataform --mes 2019-01               # silver + gold + consumo
     python -m ingestion.dataform --so-gold --mes 2019-01     # gold do mês + consumo
     python -m ingestion.dataform --gold-completo             # reconstrói o gold + consumo
@@ -30,6 +37,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from ingestion.bigquery_load import GB, TETO_BYTES_GOLD, TETO_BYTES_PADRAO, TETO_BYTES_SILVER
 from ingestion.cli import arg_mes, configurar_logging
 from ingestion.config import Config, ConfiguracaoInvalida
 from ingestion.meses import formatar_mes, validar_escopo
@@ -56,6 +64,10 @@ LIMITE_S = 50 * 60  # o job tem timeout de 1 h
 
 _EM_ANDAMENTO = {"RUNNING", "CANCELING", "STATE_UNSPECIFIED"}
 
+# Trava de bytes: teto do dry run de cada ação, pela tag dela.
+TETOS_PADRAO = {TAG_SILVER: TETO_BYTES_SILVER, TAG_GOLD: TETO_BYTES_GOLD, TAG_CONSUMO: TETO_BYTES_PADRAO}
+VARIAVEIS_TETO = {tag: f"DATAFORM_TETO_GIB_{tag.upper()}" for tag in TETOS_PADRAO}
+
 
 class FalhaDataform(RuntimeError):
     """A compilação ou a execução do Dataform falhou. `acoes`: nome da ação -> motivo."""
@@ -78,6 +90,7 @@ class ConfigDataform:
     repositorio: str
     conta_servico: str
     git_ref: str = GIT_REF_PADRAO
+    tetos: Mapping[str, int] = field(default_factory=lambda: dict(TETOS_PADRAO))  # trava de bytes por tag
 
     @classmethod
     def do_ambiente(cls, ambiente: Mapping[str, str] = os.environ) -> ConfigDataform:
@@ -87,6 +100,7 @@ class ConfigDataform:
         return cls(
             **{campo: ambiente[var] for campo, var in VARIAVEIS_DATAFORM.items()},
             git_ref=ambiente.get(VARIAVEL_GIT_REF) or GIT_REF_PADRAO,
+            tetos=tetos(ambiente),
         )
 
 
@@ -147,6 +161,134 @@ def mes_da_acao(nome: str) -> date | None:
         return None
 
 
+# ---------------------------------------------------------------- trava de bytes
+
+
+def tetos(ambiente: Mapping[str, str] = os.environ) -> dict[str, int]:
+    """Teto em bytes de cada tag: o padrão ou o valor em GiB da variável de ambiente."""
+    resultado = dict(TETOS_PADRAO)
+    for tag, variavel in VARIAVEIS_TETO.items():
+        texto = (ambiente.get(variavel) or "").strip()
+        if not texto:
+            continue
+        try:
+            gib = float(texto.replace(",", "."))
+        except ValueError:
+            gib = float("nan")
+        if not gib > 0:  # recusa também nan
+            raise ConfiguracaoInvalida(f"{variavel} deve ser um número de GiB maior que zero, não {texto!r}")
+        resultado[tag] = int(gib * GB)
+    return resultado
+
+
+@dataclass(frozen=True)
+class Estimativa:
+    acao: str
+    tag: str
+    teto: int
+    bytes: int | None  # None: o dry run não conseguiu estimar
+    motivo: str = ""
+
+    @property
+    def passou(self) -> bool:
+        return self.bytes is not None and self.bytes > self.teto
+
+
+def _sql_e_tags(acao: Any) -> tuple[str, list[str], bool] | None:
+    """SQL que a ação roda, as tags e se está desligada; None para declarações."""
+    if "relation" in acao:
+        r = acao.relation
+        return "\n".join([*r.pre_operations, r.select_query, *r.post_operations]), list(r.tags), r.disabled
+    if "operations" in acao:
+        o = acao.operations
+        return "\n".join(o.queries), list(o.tags), o.disabled
+    if "assertion" in acao:
+        a = acao.assertion
+        return a.select_query, list(a.tags), a.disabled
+    return None
+
+
+def _so_comentarios(trecho: str) -> bool:
+    return all(not linha.strip() or linha.strip().startswith("--") for linha in trecho.splitlines())
+
+
+def partes_para_estimar(sql: str) -> list[str]:
+    """Separa o script nos trechos que o dry run estima direito.
+
+    O dry run de um script com vários comandos não soma os comandos de forma confiável: o gold
+    incremental começa com dois ASSERT (só metadados) e o dry run do script inteiro dava 0 bytes,
+    contra 0,67 GiB do bloco da transação (2019-01). Quando há
+    comandos antes do bloco BEGIN ... END de nível superior (linha só com BEGIN), o trecho de
+    antes e o bloco são estimados separados e somados. Sem isso, o script vai inteiro.
+    """
+    linhas = sql.splitlines()
+    for i, linha in enumerate(linhas):
+        if linha.strip().upper() == "BEGIN" and not linha[:1].isspace():
+            antes, bloco = "\n".join(linhas[:i]), "\n".join(linhas[i:])
+            return [bloco] if _so_comentarios(antes) else [antes, bloco]
+    return [sql]
+
+
+def estimar(
+    cliente: Any,
+    cliente_bq: Any,
+    compilacao: str,
+    tags_invocacao: Sequence[str],
+    tetos_por_tag: Mapping[str, int],
+    localizacao: str,
+) -> list[Estimativa]:
+    """Dry run de cada ação ligada das tags da invocação (não cobra nada).
+
+    Ação que lê uma tabela criada nesta mesma execução (1ª montagem da silver ou do gold) não
+    tem como ser estimada: fica sem bytes, com o motivo, e não bloqueia.
+    """
+    from google.api_core.exceptions import GoogleAPICallError
+    from google.cloud import bigquery, dataform_v1
+
+    estimativas = []
+    pedido = dataform_v1.QueryCompilationResultActionsRequest(name=compilacao)
+    for acao in cliente.query_compilation_result_actions(request=pedido):
+        lido = _sql_e_tags(acao)
+        if lido is None:
+            continue
+        sql, tags_acao, desligada = lido
+        tag = next((t for t in tags_acao if t in tags_invocacao), None)
+        if desligada or tag is None:
+            continue
+        teto = tetos_por_tag.get(tag, TETO_BYTES_PADRAO)
+        try:
+            total = 0
+            for parte in partes_para_estimar(sql):
+                job = cliente_bq.query(
+                    parte, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False), location=localizacao
+                )
+                total += int(job.total_bytes_processed or 0)
+            estimativas.append(Estimativa(acao.target.name, tag, teto, total))
+        except GoogleAPICallError as erro:
+            motivo = getattr(erro, "message", None) or str(erro)
+            estimativas.append(Estimativa(acao.target.name, tag, teto, None, motivo[:300]))
+    return estimativas
+
+
+def _gib(valor: int) -> str:
+    return f"{valor / GB:.3f} GiB"
+
+
+def conferir_tetos(estimativas: Sequence[Estimativa]) -> None:
+    """Registra as estimativas e levanta FalhaDataform se alguma passar do teto."""
+    for e in estimativas:
+        if e.bytes is None:
+            logger.warning("dataform: %s (%s): sem estimativa (%s)", e.acao, e.tag, e.motivo)
+        else:
+            logger.info("dataform: %s (%s): %s de %s", e.acao, e.tag, _gib(e.bytes), _gib(e.teto))
+    total = sum(e.bytes or 0 for e in estimativas)
+    logger.info("dataform: total estimado %s em %d ações", _gib(total), len(estimativas))
+    acima = {e.acao: f"leria {_gib(e.bytes)}, teto {_gib(e.teto)} ({VARIAVEIS_TETO.get(e.tag, '')})" for e in estimativas if e.passou}
+    if acima:
+        resumo = "; ".join(f"{nome}: {motivo}" for nome, motivo in acima.items())
+        raise FalhaDataform(f"trava de bytes: invocação não criada; {resumo}"[:2000])
+
+
 # ---------------------------------------------------------------- API
 
 
@@ -163,14 +305,23 @@ def executar(
     tags_invocacao: Sequence[str],
     *,
     cliente: Any = None,
+    cliente_bq: Any = None,
+    tetos_por_tag: Mapping[str, int] | None = None,
+    so_estimar: bool = False,
     esperar: Callable[[float], None] = time.sleep,
     espera_s: float = ESPERA_S,
     limite_s: float = LIMITE_S,
-) -> None:
-    """Compila, roda e espera a invocação; levanta FalhaDataform se algo falhar."""
-    from google.cloud import dataform_v1
+) -> list[Estimativa]:
+    """Compila, confere a trava de bytes, roda e espera a invocação; devolve as estimativas.
+
+    Levanta FalhaDataform se a compilação falhar, se alguma ação passar do teto (aí a invocação
+    nem é criada) ou se a invocação falhar. Com `so_estimar`, para depois das estimativas.
+    """
+    from google.cloud import bigquery, dataform_v1
 
     cliente = cliente or _cliente()
+    cliente_bq = cliente_bq or bigquery.Client(project=config.projeto, location=config.localizacao)
+    tetos_por_tag = config_df.tetos if tetos_por_tag is None else tetos_por_tag
     compilacao = cliente.create_compilation_result(
         parent=config_df.repositorio,
         compilation_result=dataform_v1.CompilationResult(
@@ -186,6 +337,11 @@ def executar(
     if erros:
         raise FalhaDataform("compilação do Dataform falhou: " + "; ".join(erros)[:1500])
     logger.info("dataform: compilação %s (%s)", compilacao.name, config_df.git_ref)
+
+    estimativas = estimar(cliente, cliente_bq, compilacao.name, tags_invocacao, tetos_por_tag, config.localizacao)
+    if so_estimar:
+        return estimativas
+    conferir_tetos(estimativas)
 
     invocacao = cliente.create_workflow_invocation(
         parent=config_df.repositorio,
@@ -217,6 +373,7 @@ def executar(
         resumo = "; ".join(f"{nome}: {motivo}" for nome, motivo in acoes.items())
         raise FalhaDataform(f"invocação {invocacao.name} terminou em {invocacao.state.name}: {resumo}"[:2000], acoes)
     logger.info("dataform: invocação %s concluída", invocacao.name)
+    return estimativas
 
 
 # ---------------------------------------------------------------- CLI
@@ -244,6 +401,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--so-gold", action="store_true", help="não refaz a silver: só o gold dos meses e o consumo")
     parser.add_argument("--gold-completo", action="store_true", help="reconstrói o gold inteiro a partir da silver")
     parser.add_argument("--imprimir", action="store_true", help="só imprime as variáveis de compilação (JSON)")
+    parser.add_argument("--estimar", action="store_true", help="compila e mostra os bytes de cada ação (dry run), sem rodar")
     parser.add_argument("--catalogo", type=Path, default=PASTA_CATALOGO / ARQUIVO_CSV, help="CSV do catálogo")
     args = parser.parse_args(argv)
     if not args.mes and not args.gold_completo:
@@ -258,7 +416,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.imprimir:
             sys.stdout.write(json.dumps(vars_compilacao, ensure_ascii=False, indent=2) + "\n")
             return 0
-        executar(config, ConfigDataform.do_ambiente(), vars_compilacao, tags(com_silver=bool(pedido.entradas)))
+        estimativas = executar(
+            config, ConfigDataform.do_ambiente(), vars_compilacao, tags(com_silver=bool(pedido.entradas)),
+            so_estimar=args.estimar,
+        )
+        if args.estimar:
+            for e in estimativas:
+                quanto = _gib(e.bytes) if e.bytes is not None else f"sem estimativa ({e.motivo})"
+                marca = "  ACIMA DO TETO" if e.passou else ""
+                sys.stdout.write(f"{e.acao:<28} {e.tag:<8} {quanto:<14} teto {_gib(e.teto)}{marca}\n")
+            return 1 if any(e.passou for e in estimativas) else 0
     except (ConfiguracaoInvalida, FalhaDataform, ValueError) as erro:
         logger.error("%s", erro)
         return 1
