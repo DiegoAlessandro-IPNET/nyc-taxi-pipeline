@@ -1,6 +1,6 @@
 # Infraestrutura com Terraform
 
-Cria num projeto do GCP tudo o que o pipeline precisa para rodar: APIs, bucket, datasets bronze/silver/gold sem expiração, repositório no Artifact Registry, conta de serviço com papéis mínimos, Cloud Run Job, Cloud Scheduler mensal e um alerta por e-mail quando uma execução falha.
+Cria num projeto do GCP tudo o que o pipeline precisa para rodar: APIs, bucket, datasets bronze/silver/gold sem expiração, repositório no Artifact Registry, conta de serviço com papéis mínimos, Cloud Run Job, Cloud Scheduler mensal, um alerta por e-mail quando uma execução falha e o Dataform (repositório ligado ao GitHub, conta de serviço que executa, dataset das conferências e papéis do modo strict act-as, em `dataform.tf`).
 
 O lab-da-academy **não** é gerenciado por aqui: lá os recursos são do owner. Este código é para um projeto em que você é owner.
 
@@ -14,6 +14,7 @@ O lab-da-academy **não** é gerenciado por aqui: lá os recursos são do owner.
 | Build e push da imagem, troca de imagem do job | `AMBIENTE=<nome> scripts/deploy.sh` |
 | Cargas | `gcloud run jobs execute` |
 | Looker Studio | manual |
+| Token do GitHub do Dataform | `gcloud secrets versions add` ([docs/dataform.md](../docs/dataform.md)): fica fora do `terraform.tfstate` |
 
 ## Duas aplicações
 

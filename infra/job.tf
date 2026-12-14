@@ -46,6 +46,18 @@ resource "google_cloud_run_v2_job" "pipeline" {
           name  = "BQ_DATASET_GOLD"
           value = google_bigquery_dataset.camadas["gold"].dataset_id
         }
+        env {
+          name  = "MOTOR_TRANSFORMACAO"
+          value = var.motor_transformacao
+        }
+        env {
+          name  = "DATAFORM_REPOSITORIO"
+          value = google_dataform_repository.transformacoes.id
+        }
+        env {
+          name  = "DATAFORM_SA"
+          value = google_service_account.dataform.email
+        }
       }
     }
   }
@@ -63,6 +75,8 @@ resource "google_cloud_run_v2_job" "pipeline" {
     google_project_iam_member.sa_bigquery_job_user,
     google_storage_bucket_iam_member.sa_bucket,
     google_bigquery_dataset_iam_member.sa_datasets,
+    google_dataform_repository_iam_member.pipeline_editor,
+    google_service_account_iam_member.pipeline_usa_sa_dataform,
   ]
 }
 

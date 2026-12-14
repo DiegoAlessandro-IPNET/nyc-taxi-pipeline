@@ -1,0 +1,17 @@
+# Projeto do Dataform: silver, gold e tabelas de consumo (definitions/ e includes/).
+# O bronze continua no Cloud Run Job (ingestion/). Passo a passo: docs/dataform.md.
+#
+# defaultProject e os datasets são do ambiente pessoal; quem dispara a execução
+# (ingestion/dataform.py) sobrescreve o projeto e as variáveis com os do ambiente.
+defaultProject: nyc-taxi-517614
+defaultLocation: us-central1
+defaultDataset: nyc_silver
+defaultAssertionDataset: nyc_conferencias
+dataformCoreVersion: 3.2.1
+vars:
+  bronze: nyc_bronze
+  silver: nyc_silver
+  gold: nyc_gold
+  catalogo: ""
+  meses: ""
+  gold_completo: "false"

@@ -1,0 +1,62 @@
+config {
+  type: "operations",
+  hasOutput: true,
+  schema: variaveis.gold,
+  tags: ["gold"],
+  // Sem meses e sem gold_completo, não há o que trocar: a ação fica desligada.
+  disabled: !variaveis.goldCompleto() && !variaveis.mesesGold().length,
+  dependencies: ["yellow_trips"].concat(variaveis.catalogo().map((e) => silver.nomeAcao(e.mes))),
+  description: "Gold: corridas por mês do arquivo, dia do embarque, payment_type e zona de destino, com a contagem das inválidas pela regra de corrida válida. Incremental: troca só os meses da variável meses (ou os do catálogo); com gold_completo=true, reconstrói a tabela inteira.",
+}
+
+js {
+  const completo = variaveis.goldCompleto();
+  const meses = variaveis.mesesGold();
+}
+
+-- Mesmo SQL de transformations/gold/agg_corridas_dia.sql e ingestion/gold_sql.py
+-- (tests/test_dataform.py confere). Documentação: docs/schema/gold_agg_corridas_dia.md.
+-- Não descarta corridas: a regra de corrida válida (includes/gold.js) só conta as inválidas.
+-- Sem filtro de período: quem escolhe o período é o Looker.
+${completo ? gold.criar(self()) : gold.inicioIncremental(self(), dataform.projectConfig.defaultDatabase, variaveis.gold, meses)}
+WITH
+  corridas AS (
+    SELECT
+      mes_referencia,
+      DATE(pickup_datetime) AS dia,
+      payment_type,
+      do_location_id,
+      do_borough,
+      do_zone,
+      total_amount,
+      trip_distance,
+      -- regra de corrida válida: TRUE = falha (NULL também falha)
+      NOT COALESCE(trip_distance > ${gold.REGRA.distancia_minima}, FALSE) AS falha_distancia,
+      NOT COALESCE(total_amount > ${gold.REGRA.valor_minimo}, FALSE) AS falha_valor,
+      NOT COALESCE(dropoff_datetime > pickup_datetime, FALSE) AS falha_ordem,
+      NOT COALESCE(dropoff_datetime BETWEEN DATETIME_ADD(pickup_datetime, INTERVAL ${gold.REGRA.duracao_min_segundos} SECOND) AND DATETIME_ADD(pickup_datetime, INTERVAL ${gold.REGRA.duracao_max_segundos} SECOND), FALSE) AS falha_duracao,
+      NOT COALESCE(pu_location_id BETWEEN ${gold.REGRA.location_id_min} AND ${gold.REGRA.location_id_max}, FALSE) AS falha_origem,
+      NOT COALESCE(do_location_id BETWEEN ${gold.REGRA.location_id_min} AND ${gold.REGRA.location_id_max}, FALSE) AS falha_destino
+    FROM ${ref("yellow_trips")}
+${completo ? "" : `    WHERE ${gold.filtroMeses(meses)}\n`}  )
+SELECT
+  mes_referencia,
+  dia,
+  payment_type,
+  do_location_id,
+  ANY_VALUE(do_borough) AS do_borough,
+  ANY_VALUE(do_zone) AS do_zone,
+  COUNT(*) AS corridas,
+  SUM(total_amount) AS soma_total_amount,
+  COUNT(total_amount) AS qtd_total_amount,
+  SUM(trip_distance) AS soma_trip_distance,
+  COUNT(trip_distance) AS qtd_trip_distance,
+  COUNTIF(falha_distancia OR falha_valor OR falha_ordem OR falha_duracao OR falha_origem OR falha_destino) AS corridas_invalidas,
+  COUNTIF(falha_distancia) AS falha_distancia,
+  COUNTIF(falha_valor) AS falha_valor,
+  COUNTIF(falha_ordem) AS falha_ordem,
+  COUNTIF(falha_duracao) AS falha_duracao,
+  COUNTIF(falha_origem) AS falha_origem,
+  COUNTIF(falha_destino) AS falha_destino
+FROM corridas
+GROUP BY mes_referencia, dia, payment_type, do_location_id${completo ? ";" : gold.FIM_INCREMENTAL}

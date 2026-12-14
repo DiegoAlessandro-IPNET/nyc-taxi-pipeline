@@ -8,6 +8,12 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), 
 - `config/lab.env` e `config/pessoal.env.exemplo`: os nomes dos recursos do GCP de cada ambiente. `AMBIENTE=<nome> scripts/deploy.sh` usa `config/<nome>.env`; sem `AMBIENTE`, continua o lab-da-academy.
 - `infra/`: Terraform que cria, num projeto do GCP em que se é owner, APIs, bucket, datasets sem expiração, Artifact Registry, conta de serviço com papéis mínimos, Cloud Run Job, Cloud Scheduler mensal e alerta por e-mail de execução com falha. O lab-da-academy não é gerenciado por ele.
 
+- Dataform para a silver, o gold e as tabelas de consumo no ambiente pessoal (`workflow_settings.yaml`, `definitions/`, `includes/`). Com `MOTOR_TRANSFORMACAO=dataform`, o job carrega o bronze e dispara uma invocação pela API (`ingestion/dataform.py`): uma ação por mês da silver, gold incremental ou completo e as quatro tabelas de consumo. O SQL compilado é o mesmo do caminho Python. O padrão continua `python`, então o lab-da-academy não muda. Passo a passo em `docs/dataform.md`. (#12)
+- Conferências (assertions) do Dataform: linhas da silver iguais às do bronze por mês, `flag_qualidade` válida, soma do gold igual à silver, grão único do gold e totais do consumo iguais aos do gold. (#12)
+- `python -m ingestion.dataform`: roda o Dataform fora do job (silver dos meses, só gold, gold completo) ou imprime as variáveis de compilação. (#12)
+- `infra/dataform.tf`: repositório do Dataform ligado ao GitHub, secret do token (o valor entra à mão), conta de serviço `nyc-taxi-dataform`, dataset `nyc_conferencias` e os papéis do modo strict act-as. (#12)
+- Testes que compilam o projeto do Dataform e comparam com o Python (os 189 meses do catálogo) e que rodam o pipeline com o SQL compilado no DuckDB. Precisam da CLI do Dataform (`npm install -g @dataform/cli@3.2.1`); sem ela, são pulados. (#12)
+
 ### Alterado
 - `scripts/deploy.sh` deixa de ter projeto, região, bucket, datasets, repositório e job fixos no código e os lê do arquivo de ambiente. O comportamento padrão não muda.
 

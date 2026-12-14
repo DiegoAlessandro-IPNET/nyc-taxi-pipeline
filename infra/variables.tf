@@ -68,3 +68,44 @@ variable "email_alerta" {
   type        = string
   default     = ""
 }
+
+variable "dataset_conferencias" {
+  description = "Dataset das conferências (assertions) do Dataform."
+  type        = string
+  default     = "nyc_conferencias"
+}
+
+variable "dataform_repositorio" {
+  description = "Nome do repositório do Dataform (e prefixo do secret do token do GitHub)."
+  type        = string
+  default     = "nyc-taxi"
+}
+
+variable "dataform_sa" {
+  description = "Conta de serviço que executa o Dataform."
+  type        = string
+  default     = "nyc-taxi-dataform"
+}
+
+variable "dataform_git_url" {
+  description = "Repositório do GitHub com definitions/ e includes/ na raiz."
+  type        = string
+  default     = "https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline.git"
+}
+
+variable "motor_transformacao" {
+  description = "python: silver e gold pelo SQL gerado em Python; dataform: pelo Dataform."
+  type        = string
+  default     = "dataform"
+
+  validation {
+    condition     = contains(["python", "dataform"], var.motor_transformacao)
+    error_message = "Use python ou dataform."
+  }
+}
+
+variable "dataform_token_versao" {
+  description = "Versão do secret do token do GitHub que o Dataform usa. Ao trocar o token (gcloud secrets versions add), aumente e aplique."
+  type        = string
+  default     = "1"
+}

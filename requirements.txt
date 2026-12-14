@@ -4,5 +4,6 @@ fsspec>=2024.6
 aiohttp>=3.9
 google-cloud-storage>=3
 google-cloud-bigquery>=3
+google-cloud-dataform>=0.6
 requests>=2.32
 urllib3>=2

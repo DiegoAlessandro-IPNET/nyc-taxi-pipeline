@@ -11,6 +11,20 @@ output "job" {
   value = local.criar_job ? google_cloud_run_v2_job.pipeline[0].name : "(ainda não criado: preencha imagem_tag)"
 }
 
+output "dataform_repositorio" {
+  description = "DATAFORM_REPOSITORIO, para rodar python -m ingestion.dataform local."
+  value       = google_dataform_repository.transformacoes.id
+}
+
+output "dataform_sa" {
+  value = google_service_account.dataform.email
+}
+
+output "dataform_secret_token" {
+  description = "Secret do token do GitHub: o valor entra com gcloud secrets versions add."
+  value       = google_secret_manager_secret.github_token.secret_id
+}
+
 output "config_env" {
   description = "Conteúdo de config/<ambiente>.env para o scripts/deploy.sh e para rodar local."
   value       = <<-EOT
