@@ -98,7 +98,7 @@ Sem meses e sem `gold_completo`, a ação do gold fica desligada.
 
 ## Trava de bytes
 
-Depois de compilar e antes de criar a invocação, o `ingestion/dataform.py` lê o SQL compilado de cada ação ligada das tags da execução (`query_compilation_result_actions`) e faz um *dry run* no BigQuery. O dry run é gratuito e devolve os bytes que a consulta leria. Se alguma ação passar do teto da sua tag, a invocação não é criada e nada é cobrado. A mensagem diz qual ação passou, quanto leria e qual variável aumentar.
+Depois de compilar e antes de criar a invocação, o `ingestion/dataform.py` lê o SQL compilado de cada ação ligada das tags da execução (`query_compilation_result_actions`) e faz um *dry run* no BigQuery. O dry run é gratuito e devolve os bytes que a consulta leria. Se alguma ação passar do teto da sua tag, a invocação não é criada e nada é cobrado. A mensagem diz qual ação passou, quanto leria e qual variável aumentar. O gold incremental começa com dois `ASSERT` (só metadados) antes da transação, e o dry run do script inteiro dá 0 bytes; por isso, quando há comandos antes do bloco `BEGIN ... END`, os dois trechos são estimados separados e somados (2019-01: cerca de 0,67 GiB).
 
 | Tag | Teto padrão | Variável de ambiente |
 |---|---|---|

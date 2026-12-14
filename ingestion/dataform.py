@@ -208,6 +208,27 @@ def _sql_e_tags(acao: Any) -> tuple[str, list[str], bool] | None:
     return None
 
 
+def _so_comentarios(trecho: str) -> bool:
+    return all(not linha.strip() or linha.strip().startswith("--") for linha in trecho.splitlines())
+
+
+def partes_para_estimar(sql: str) -> list[str]:
+    """Separa o script nos trechos que o dry run estima direito.
+
+    O dry run de um script com vários comandos não soma os comandos de forma confiável: o gold
+    incremental começa com dois ASSERT (só metadados) e o dry run do script inteiro dava 0 bytes,
+    contra 0,67 GiB do bloco da transação (2019-01). Quando há
+    comandos antes do bloco BEGIN ... END de nível superior (linha só com BEGIN), o trecho de
+    antes e o bloco são estimados separados e somados. Sem isso, o script vai inteiro.
+    """
+    linhas = sql.splitlines()
+    for i, linha in enumerate(linhas):
+        if linha.strip().upper() == "BEGIN" and not linha[:1].isspace():
+            antes, bloco = "\n".join(linhas[:i]), "\n".join(linhas[i:])
+            return [bloco] if _so_comentarios(antes) else [antes, bloco]
+    return [sql]
+
+
 def estimar(
     cliente: Any,
     cliente_bq: Any,
@@ -236,10 +257,13 @@ def estimar(
             continue
         teto = tetos_por_tag.get(tag, TETO_BYTES_PADRAO)
         try:
-            job = cliente_bq.query(
-                sql, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False), location=localizacao
-            )
-            estimativas.append(Estimativa(acao.target.name, tag, teto, int(job.total_bytes_processed or 0)))
+            total = 0
+            for parte in partes_para_estimar(sql):
+                job = cliente_bq.query(
+                    parte, job_config=bigquery.QueryJobConfig(dry_run=True, use_query_cache=False), location=localizacao
+                )
+                total += int(job.total_bytes_processed or 0)
+            estimativas.append(Estimativa(acao.target.name, tag, teto, total))
         except GoogleAPICallError as erro:
             motivo = getattr(erro, "message", None) or str(erro)
             estimativas.append(Estimativa(acao.target.name, tag, teto, None, motivo[:300]))

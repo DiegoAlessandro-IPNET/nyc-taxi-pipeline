@@ -314,6 +314,10 @@ class _BigQueryFalso:
         self.consultas.append((sql, job_config))
         if "nao_existe" in sql:
             raise NotFound("Not found: Table p:s.yellow_trips")
+        comandos = [linha for linha in sql.splitlines() if linha.strip() and not linha.strip().startswith("--")]
+        if comandos and comandos[0].startswith("ASSERT"):
+            # como o BigQuery com o gold incremental: script que abre com ASSERT estima 0
+            return SimpleNamespace(total_bytes_processed=0)
         return SimpleNamespace(total_bytes_processed=int(re.search(r"bytes=(\d+)", sql).group(1)))
 
 
@@ -415,6 +419,52 @@ def test_tabela_criada_na_mesma_execucao_fica_sem_estimativa_e_nao_bloqueia(capl
                                esperar=lambda _: None)
     assert estimativa.bytes is None and "Not found" in estimativa.motivo and not estimativa.passou
     assert "invocacao" in cliente.pedidos and "sem estimativa" in caplog.text
+
+
+GOLD_COM_ASSERT = """-- confere o gold
+ASSERT (SELECT 1) = 1 AS 'schema';
+
+ASSERT (SELECT 1) = 1 AS 'regra';
+
+BEGIN
+  BEGIN TRANSACTION;
+  DELETE FROM g WHERE true;
+  INSERT INTO g SELECT * FROM s -- bytes=%d
+  ;
+  COMMIT TRANSACTION;
+END;"""
+
+
+def test_partes_para_estimar_separa_os_assert_do_bloco():
+    antes, bloco = df.partes_para_estimar(GOLD_COM_ASSERT % 5)
+    assert antes.startswith("-- confere") and antes.rstrip().endswith("'regra';")
+    assert bloco.startswith("BEGIN\n  BEGIN TRANSACTION;") and bloco.endswith("END;")
+    # só comentários antes do BEGIN (silver) ou sem bloco (consumo, DDL): vai inteiro
+    silver = "-- Gerado por includes/silver.js\n-- Colunas ausentes: nenhuma\nBEGIN\n  SELECT 1;\nEND;"
+    assert df.partes_para_estimar(silver) == [silver.split("\n", 2)[2]]
+    assert df.partes_para_estimar("SELECT 1") == ["SELECT 1"]
+    assert df.partes_para_estimar("CREATE TABLE t (x INT64);\nALTER TABLE t ADD COLUMN y INT64;") == [
+        "CREATE TABLE t (x INT64);\nALTER TABLE t ADD COLUMN y INT64;"]
+
+
+def test_trava_soma_o_bloco_do_gold_que_comeca_com_assert():
+    acoes = [_acao("agg_corridas_dia", "operations", GOLD_COM_ASSERT % (3 * GIB), "gold")]
+    bq = _BigQueryFalso()
+    [estimativa] = df.executar(CONFIG, CONFIG_DF, {}, ["gold"], cliente=_ClienteFalso(["SUCCEEDED"], acoes=acoes),
+                               cliente_bq=bq, so_estimar=True)
+    assert estimativa.bytes == 3 * GIB and len(bq.consultas) == 2
+    with pytest.raises(df.FalhaDataform, match="trava de bytes.*agg_corridas_dia"):
+        df.executar(CONFIG, CONFIG_DF, {}, ["gold"], cliente=_ClienteFalso(["SUCCEEDED"], acoes=acoes),
+                    cliente_bq=_BigQueryFalso(), tetos_por_tag={"gold": 2 * GIB})
+
+
+@precisa_cli
+def test_partes_para_estimar_nos_scripts_compilados(compilar):
+    entradas = [e for e in CATALOGO if e.mes_referencia == date(2019, 1, 1)]
+    acoes = _acoes(compilar(meses_gold=[date(2019, 1, 1)], entradas=entradas))
+    antes, bloco = df.partes_para_estimar(_sql(acoes["agg_corridas_dia"]))
+    assert antes.count("ASSERT (") == 2 and "INSERT INTO" in bloco and "ASSERT" not in bloco
+    assert len(df.partes_para_estimar(_sql(acoes["silver_2019_01"]))) == 1
 
 
 def test_so_estimar_nao_cria_invocacao():
