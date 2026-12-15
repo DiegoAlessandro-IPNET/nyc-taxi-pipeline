@@ -4,7 +4,7 @@ Pipeline de dados de ponta a ponta com as corridas Yellow Taxi da TLC (Nova York
 
 - **Período:** qualquer mês de **2011-01 em diante**, do download até o gold. 2009 e 2010 ficam fora, porque têm outro layout ([escopo](docs/schema/escopo.md)).
 - **Dashboard:** mostra qualquer período carregado, com **2022** como padrão.
-- **Versão atual:** [v1.1.0](https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v1.1.0), com o Dataform num projeto próprio do GCP criado pelo Terraform. A [v1.0.0](https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v1.0.0), entregue na revisão de 03/12/2026, é a que roda no lab-da-academy ([CHANGELOG](CHANGELOG.md)).
+- **Versão atual:** [v1.2.0](https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v1.2.0), com o Dataform num projeto próprio do GCP criado pelo Terraform e trava de bytes por dry run antes de cada execução. A [v1.0.0](https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v1.0.0), entregue na revisão de 03/12/2026, é a que roda no lab-da-academy ([CHANGELOG](CHANGELOG.md)).
 
 ## Arquitetura
 
@@ -42,7 +42,7 @@ Looker Studio  (período escolhido no relatório)
 | Imagem em uso | `us-central1-docker.pkg.dev/lab-da-academy/diego-nyc-taxi/pipeline:v1.0.0` (mesma imagem de `:ad178fce207c`) |
 | Conta de serviço | `diego-nyc-taxi-pipeline@lab-da-academy.iam.gserviceaccount.com` |
 
-No ambiente pessoal (projeto próprio do GCP, criado pelo Terraform em `infra/`), a silver, o gold e as tabelas de consumo saem do **Dataform** (`definitions/` e `includes/`): o job carrega o bronze e dispara o Dataform no fim. O SQL compilado é o mesmo do caminho Python. A imagem em uso lá é `us-central1-docker.pkg.dev/nyc-taxi-517614/nyc-taxi/pipeline:v1.1.0` (mesma de `:20cdc2491739`). Detalhes em [`docs/dataform.md`](docs/dataform.md).
+No ambiente pessoal (projeto próprio do GCP, criado pelo Terraform em `infra/`), a silver, o gold e as tabelas de consumo saem do **Dataform** (`definitions/` e `includes/`): o job carrega o bronze e dispara o Dataform no fim. O SQL compilado é o mesmo do caminho Python. A imagem em uso lá é `us-central1-docker.pkg.dev/nyc-taxi-517614/nyc-taxi/pipeline:v1.2.0` (mesma de `:87da9a34b561`). Detalhes em [`docs/dataform.md`](docs/dataform.md).
 
 Cada etapa é idempotente: rodar o mesmo mês de novo substitui o que havia, sem duplicar. Cada execução grava uma linha por mês em `diego_bronze.log_execucoes`, também em caso de falha.
 
@@ -118,6 +118,7 @@ gcloud artifacts docker tags add $IMG:ad178fce207c $IMG:v1.0.0
 # ambiente pessoal, a partir da v1.1.0
 IMG=us-central1-docker.pkg.dev/nyc-taxi-517614/nyc-taxi/pipeline
 gcloud artifacts docker tags add $IMG:20cdc2491739 $IMG:v1.1.0
+gcloud artifacts docker tags add $IMG:87da9a34b561 $IMG:v1.2.0
 ```
 
 ```bash
@@ -158,9 +159,9 @@ O Looker lê só as quatro tabelas de consumo de `diego_gold`, com um controle d
 ## Limitações conhecidas e próximos passos
 
 - **2009 e 2010** não são processados (outro layout).
-- **Teto de 10 GB por consulta do gold** (no Dataform, trava por dry run com os mesmos tetos, [docs/dataform.md](docs/dataform.md#trava-de-bytes)): reconstruir anos inteiros de 2011 a 2015 numa execução não cabe; mês a mês, sim. O gold em blocos está previsto para a 1.2.0.
+- **Teto de 10 GB por consulta do gold** (no Dataform, trava por dry run com os mesmos tetos, [docs/dataform.md](docs/dataform.md#trava-de-bytes)): reconstruir anos inteiros de 2011 a 2015 numa execução não cabe; mês a mês, sim. O gold em blocos está previsto para a 1.3.0.
 - **Agendamento** pendente com o owner do lab-da-academy (Cloud Scheduler). No ambiente pessoal, o Scheduler já é criado pelo Terraform.
-- **CI** com GitHub Actions rodando os testes está prevista para a 1.2.0.
+- **CI** com GitHub Actions rodando os testes está prevista para a 1.3.0.
 - **Cloud Workflows** orquestrando o job e o Dataform é o próximo passo no ambiente pessoal.
 
 ## Versões
