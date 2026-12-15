@@ -4,9 +4,16 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/), 
 
 ## [Não lançado]
 
+## [1.2.0] - 2026-12-15
+
+O caminho do Dataform no ambiente pessoal ganha a mesma trava de bytes do caminho Python: cada ação é estimada por dry run antes de a invocação ser criada. Em 2019-01 a estimativa dá cerca de 0,96 GiB na silver e 0,67 GiB no gold, abaixo dos tetos. O job do ambiente pessoal usa a imagem `87da9a34b561`. Tabelas, colunas e números não mudam, e o lab-da-academy continua na 1.0.0.
+
 ### Adicionado
 - Trava de bytes no Dataform. Antes de criar a invocação, cada ação das tags escolhidas passa por um dry run no BigQuery, que é gratuito. Se alguma ler mais que o teto da sua tag, a invocação não é criada e nada é cobrado. Os tetos padrão são os do caminho Python (silver 5 GiB, gold 10 GiB, consumo 1 GiB), configuráveis por `DATAFORM_TETO_GIB_SILVER`, `_GOLD` e `_CONSUMO` (no Terraform, `dataform_teto_gib`). Ação que lê tabela criada na mesma execução fica sem estimativa e não bloqueia. (#16)
 - `python -m ingestion.dataform --estimar`: mostra os bytes estimados de cada ação, sem rodar. (#16)
+
+### Alterado
+- O Cloud Run Job criado pelo Terraform recebe as variáveis `DATAFORM_TETO_GIB_*` com os tetos de `dataform_teto_gib`. (#16)
 
 ## [1.1.0] - 2026-12-14
 
@@ -67,6 +74,7 @@ Pipeline completo no Cloud Run Job, ainda sem o dashboard. O período do gold é
 - `ingestion/Dockerfile`, `.dockerignore` e `scripts/deploy.sh` (build, push, update e execução do Cloud Run Job, com a imagem marcada pelo commit).
 - Agendamento documentado em `scheduling/README.md`, com o comando do Cloud Scheduler para o owner do projeto.
 
+[1.2.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/DiegoAlessandro-IPNET/nyc-taxi-pipeline/releases/tag/v0.9.0
